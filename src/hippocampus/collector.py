@@ -9,7 +9,8 @@ read-only. Every INTERVAL seconds, or within a few seconds of a POST /sync
     ~/.claude/projects that changed since the last run
   * archives each transcript whole, zstd-compressed, once it has been quiet
     for ARCHIVE_IDLE, or every ARCHIVE_MAX_AGE while it's still growing
-  * sends memory files: each project's memory folder and ~/.claude/memory
+  * sends memory files: each project's memory folder, ~/.claude/memory,
+    and any memory folder outside ~/.claude that install mounted at /memory
   * sends repo docs: each mounted folder that's a git repo, and each git
     repo directly inside one, when its last commit changed (and once a day)
 
@@ -36,6 +37,9 @@ from hippocampus import docs
 SERVER = os.environ.get("SERVER_URL", "http://server:8000").rstrip("/")
 CLAUDE = Path(os.environ.get("CLAUDE_DIR", "/claude"))
 REPOS = Path(os.environ.get("REPOS_DIR", "/repos"))
+# Memory folders outside ~/.claude, which install mounts here by name: an
+# autoMemoryDirectory set elsewhere, or where ~/.claude/memory links to.
+MEMORY = Path(os.environ.get("MEMORY_DIR", "/memory"))
 STATE = Path(os.environ.get("STATE_FILE", "/state/state.json"))
 HOST_HOME = os.environ.get("HOST_HOME", "").rstrip("/") + "/"
 INTERVAL = int(os.environ.get("INTERVAL", "300"))
@@ -180,6 +184,8 @@ def sources() -> list[tuple[str, Path, bool]]:
             out.append((f"memory/{d.parent.name}", d, True))
     if (CLAUDE / "memory").is_dir():
         out.append(("memory/claude", CLAUDE / "memory", True))
+    if MEMORY.is_dir():
+        out.extend((f"memory/{d.name}", d, True) for d in sorted(MEMORY.iterdir()) if d.is_dir())
     if REPOS.is_dir():
         for top in sorted(REPOS.iterdir()):
             if docs.is_git(top):

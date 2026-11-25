@@ -239,6 +239,13 @@ class DB:
             cur = await conn.execute("SELECT name, last_ok FROM senders")
             return {name: at for name, at in await cur.fetchall()}
 
+    async def memory_folders(self) -> dict:
+        """Memory files stored per memory folder (started_in is the folder's name)."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT started_in, count(DISTINCT ref) FROM chunks WHERE source = 'memory' GROUP BY started_in")
+            return {name: n for name, n in await cur.fetchall()}
+
     async def stats(self) -> dict:
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)

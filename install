@@ -32,6 +32,51 @@ setting() {   # a value from .env, empty if unset
   { grep -E "^$1=" "$ENVF" || true; } | tail -1 | cut -d= -f2- | sed 's/^"//; s/"$//'
 }
 
+# Claude's memory folders the collector can't see through ~/.claude:
+# autoMemoryDirectory (user settings) when it's anywhere else, and the
+# folder ~/.claude/memory links to when it's a symlink (links don't resolve
+# inside a container). Prints "name<TAB>path" per folder to mount at
+# /memory/<name>; problems go to stderr.
+outside_memory() {
+  python3 - "$HOME" <<'PY'
+import glob, json, os, re, sys
+home = sys.argv[1]
+claude = os.path.join(home, ".claude")
+real = os.path.realpath
+out, covered = [], set()
+m = os.path.join(claude, "memory")
+if os.path.islink(m):
+    if os.path.isdir(m):
+        out.append(("claude", real(m)))
+    else:
+        print(f"~/.claude/memory links to {os.readlink(m)}, which doesn't exist", file=sys.stderr)
+elif os.path.isdir(m):
+    covered.add(real(m))
+covered.update(real(d) for d in glob.glob(os.path.join(claude, "projects", "*", "memory"))
+               if os.path.isdir(d) and not os.path.islink(d))
+try:
+    v = json.load(open(os.path.join(claude, "settings.json"))).get("autoMemoryDirectory")
+except (OSError, ValueError):
+    v = None
+if v:
+    p = real(os.path.join(home, v[2:]) if v.startswith("~/") else os.path.expanduser(v))
+    if not os.path.isdir(p):
+        print(f"autoMemoryDirectory is {v}, which doesn't exist yet; rerun ./install after Claude "
+              "has written memory there", file=sys.stderr)
+    elif p not in covered and p not in [x for _, x in out]:
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(p)) or "memory"
+        base, i = name, 2
+        while name in [n for n, _ in out]:
+            name, i = f"{base}-{i}", i + 1
+        out.append((name, p))
+for name, path in out:
+    if '"' in path or "\\" in path:
+        print(f"skipping memory folder {path}: paths with \" or \\ aren't supported", file=sys.stderr)
+    else:
+        print(f"{name}\t{path}")
+PY
+}
+
 PASSED=0 FAILED=0
 pass() { printf '   PASS  %s\n' "$*"; PASSED=$((PASSED + 1)); }
 fail() { printf '   FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '         %s\n' "$2"; FAILED=$((FAILED + 1)); }
@@ -95,6 +140,31 @@ except Exception: print(0)' 2>/dev/null || echo 0)"
     warn "the collector hasn't finished a run yet ($stored items stored so far)" \
       "The first run sends every past conversation and repo; on the CPU that can take a while. Check again later with ./install --check; its progress: docker compose --project-directory \"$DIR\" logs -f collector"
   fi
+  # Every memory file in ~/.claude/memory and the mounted folders is indexed.
+  local status; status="$(with_token "$url/status")"
+  { [[ -d "$HOME/.claude/memory" && ! -L "$HOME/.claude/memory" ]] && printf 'claude\t%s\n' "$HOME/.claude/memory"
+    [[ -f "$DIR/.memory" ]] && cat "$DIR/.memory"; } | while IFS=$'\t' read -r name path; do
+    local have stored
+    have="$(find "$path" -maxdepth 1 -type f -name '*.md' ! -name MEMORY.md ! -name README.md 2>/dev/null | wc -l | tr -d ' ')"
+    stored="$(printf '%s' "$status" | python3 -c '
+import json, sys
+try: print(json.load(sys.stdin)["memory_folders"].get(sys.argv[1], 0))
+except Exception: print(0)' "$name")"
+    if [[ "$stored" -ge "$have" ]]; then
+      echo "PASS memory folder $path: $have file(s), all indexed"
+    elif [[ -n "$age" ]]; then
+      echo "FAIL memory folder $path: $stored of $have file(s) indexed"
+    else
+      echo "WARN memory folder $path: $stored of $have file(s) indexed so far; the collector's first run isn't done"
+    fi
+  done >"$CONF/memory-check" 2>&1 || true
+  while read -r kind rest; do
+    case "$kind" in
+      PASS) pass "$rest" ;;
+      FAIL) fail "$rest" "docker compose --project-directory \"$DIR\" logs collector" ;;
+      WARN) warn "$rest" ;;
+    esac
+  done <"$CONF/memory-check"
   printf '\n   %d passed, %d failed\n' "$PASSED" "$FAILED"
 }
 
@@ -174,6 +244,11 @@ TZNAME="$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p')"
 printf '\n   Port %s, time zone %s, %d repo folder(s):\n' "$PORT" "$TZNAME" "${#REPO_DIRS[@]}"
 for d in "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}"; do printf '     %s\n' "$d"; done
 printf '   Also read: ~/.claude (conversations and memory), read-only.\n'
+MEMORY_MOUNTS="$(outside_memory)"
+if [[ -n "$MEMORY_MOUNTS" ]]; then
+  printf '   And Claude'\''s memory outside ~/.claude, read-only:\n'
+  cut -f2 <<<"$MEMORY_MOUNTS" | sed 's/^/     /'
+fi
 yes_no "   Go ahead?" y || die "nothing changed."
 
 # ---------------------------------------------------------------- files
@@ -188,17 +263,22 @@ mkdir -p "$CONF"
   printf 'URL=http://localhost:%s\nDIR=%s\n' "$PORT" "$DIR" >"$CONF/config"
   printf '%s\n' "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}" | sed '/^$/d' >"$DIR/.repos"
 )
+printf '%s\n' "$MEMORY_MOUNTS" | sed '/^$/d' >"$DIR/.memory"
 {
-  printf '# Written by ./install: the repo folders to index, read-only.\nservices:\n  collector:\n'
-  if [[ ${#REPO_DIRS[@]} -gt 0 ]]; then
+  printf '# Written by ./install: the repo folders and outside memory folders, read-only.\nservices:\n  collector:\n'
+  if [[ ${#REPO_DIRS[@]} -gt 0 || -n "$MEMORY_MOUNTS" ]]; then
     printf '    volumes:\n'
     used=" "
-    for d in "${REPO_DIRS[@]}"; do
+    for d in "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}"; do
       name="$(basename "$d" | tr -c 'A-Za-z0-9._-\n' '-')"; base="$name"; i=2
       while [[ "$used" == *" $name "* ]]; do name="$base-$i"; i=$((i + 1)); done
       used+="$name "
       printf '      - type: bind\n        source: "%s"\n        target: /repos/%s\n        read_only: true\n' "$d" "$name"
     done
+    while IFS=$'\t' read -r name d; do
+      [[ -n "$name" ]] || continue
+      printf '      - type: bind\n        source: "%s"\n        target: /memory/%s\n        read_only: true\n' "$d" "$name"
+    done <<<"$MEMORY_MOUNTS"
   else
     printf '    volumes: []\n'
   fi

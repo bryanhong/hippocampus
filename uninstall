@@ -96,7 +96,7 @@ fi
 
 step "Files"
 rm -rf "$CONF" && did "removed $CONF"
-rm -f "$OVERRIDE" "$OVERRIDE.new" && did "removed compose.override.yaml"
+rm -f "$OVERRIDE" "$OVERRIDE.new" "$DIR/.memory" && did "removed compose.override.yaml and .memory"
 if [[ $purge == y ]]; then
   rm -f "$ENVF" "$DIR/.repos" && did "removed .env and the list of repo folders"
 elif [[ -f "$ENVF" ]]; then

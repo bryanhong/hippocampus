@@ -95,7 +95,7 @@ def build_server(cfg: Config) -> FastMCP:
         now = datetime.now(zone)
         runs = {name: {"last_ok": when(t), "age_seconds": round((now - t).total_seconds())}
                 for name, t in sorted((await db.senders()).items())}
-        return JSONResponse({"stored": s, "collector": runs})
+        return JSONResponse({"stored": s, "memory_folders": await db.memory_folders(), "collector": runs})
 
     @mcp.custom_route("/heartbeat", methods=["POST"])
     async def heartbeat(request: Request) -> JSONResponse:
