@@ -45,11 +45,17 @@ It asks for:
   commit. You can give none and index only conversations and memory.
 * **A port** for the server, default 8765.
 
+It finds Claude's memory on its own: each project's memory folder,
+`~/.claude/memory`, and, if your `autoMemoryDirectory` setting points
+anywhere else or `~/.claude/memory` is a symlink, that folder too. It
+lists them before going ahead. If you change `autoMemoryDirectory` later,
+rerun `./install`.
+
 Then it starts the Docker stack, downloads the embedding model (about
 600 MB), installs the Claude Code plugin, and checks every piece: the
 server, the token, that web pages are refused, the MCP connection, the
-model, the plugin, search, and one collector run. It ends with "All set"
-or exactly what failed.
+model, the plugin, search, one collector run, and that every memory file
+is indexed. It ends with "All set" or exactly what failed.
 
 Start a new Claude Code session (or run `/reload-plugins` in an open one)
 and the tools are there.
@@ -69,7 +75,7 @@ Everything `./install` adds, and `./uninstall` removes:
 | Images: `hippocampus:local` (built here), `pgvector/pgvector`, `ollama/ollama` | Docker |
 | Volumes: `pgdata` (the database), `archive` (whole transcripts), `state` (what the collector has sent), `models` (the embedding model) | Docker, named `hippocampus_*` |
 | `.env`: the token, the database password, the port, your time zone | This folder, mode 600; never committed |
-| `.repos`, `compose.override.yaml`: the repo folders you chose | This folder; never committed |
+| `.repos`, `.memory`, `compose.override.yaml`: the repo folders you chose and memory folders outside `~/.claude` | This folder; never committed |
 | The plugin's address and where this folder is, for its hooks | `~/.config/hippocampus/config` |
 | The plugin `hippocampus` and its marketplace entry (this folder) | Claude Code, user scope; the token is kept in Claude Code's secure storage |
 
@@ -98,7 +104,7 @@ printf 'Authorization: Bearer %s\n' "$T" | curl -s -H @- localhost:8765/status |
 ```
 
 `/status` shows how much is stored, how much is waiting for embeddings,
-and when the collector last finished a run.
+memory files per memory folder, and when the collector last finished a run.
 
 ## Updating, going back, uninstalling
 
@@ -139,8 +145,10 @@ Code session ends (the plugin's session-end hook asks it to). Each run:
   Subagent transcripts and compaction summaries are skipped.
 * sends each whole transcript, compressed, to the archive once it's been
   quiet for 10 minutes (or every 6 hours while it's still growing).
-* sends memory: one item per file in each project's memory folder and in
-  `~/.claude/memory` (`MEMORY.md`, the index, is left out).
+* sends memory: one item per file in each project's memory folder, in
+  `~/.claude/memory`, and in a memory folder outside `~/.claude` that
+  install found (`MEMORY.md`, the index, is left out). A deleted memory
+  file is removed from the index.
 * sends each repo whose last commit changed (and every repo once a day):
   every Markdown file split by heading, every `docs/*.html` split by
   section, then deletes that repo's sections that no longer exist.
@@ -196,6 +204,7 @@ Run `./install --check` first.
 | The search tool isn't in Claude Code | The plugin loads at session start: start a new session or run `/reload-plugins`. `claude plugin list` should show `hippocampus` |
 | Results have a note saying embeddings are unavailable | Ollama isn't up or the model isn't pulled: `docker compose logs ollama`, then rerun `./install` |
 | A recent conversation isn't found | The collector runs every 5 minutes: `docker compose logs collector` shows each run |
+| A memory folder isn't indexed | It's outside `~/.claude` and was added or moved after install: rerun `./install`, which finds it and checks it |
 | A repo isn't indexed | It has to be a git repo with at least one commit, in a folder you gave or directly inside one. Uncommitted changes aren't indexed |
 | `./install` says the port is in use | Pick another; rerunning keeps everything else |
 
