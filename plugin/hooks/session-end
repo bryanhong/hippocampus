@@ -1,0 +1,9 @@
+#!/bin/sh
+# Asks the collector to send this session now instead of within the next
+# few minutes. Claude Code gives this hook about a second and a half, so it
+# must not wait; if it doesn't run, the collector's own loop catches up.
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus/config"
+[ -f "$conf" ] || exit 0
+url=$(sed -n 's/^URL=//p' "$conf")
+curl -fsS -m 1 -X POST "$url/sync" >/dev/null 2>&1
+exit 0

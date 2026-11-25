@@ -1,0 +1,21 @@
+{
+  "name": "hippocampus",
+  "version": "0.1.0",
+  "description": "Search your past Claude Code conversations, memory and repo docs, kept on your own computer",
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Server address",
+      "description": "Where the hippocampus server listens; ./install sets this",
+      "default": "http://localhost:8765",
+      "required": true
+    },
+    "token": {
+      "type": "string",
+      "title": "Token",
+      "description": "The server's token from .env; ./install sets this",
+      "sensitive": true,
+      "required": true
+    }
+  }
+}

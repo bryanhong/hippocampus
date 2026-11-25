@@ -1,0 +1,24 @@
+[project]
+name = "hippocampus"
+version = "0.1.0"
+description = "Searchable memory of your Claude Code conversations and repo docs, running on your own computer"
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=4.2",
+    "httpx>=0.28",
+    "psycopg[binary]>=3.3",
+    "psycopg-pool>=3.3",
+    "pgvector>=0.5",
+    "tzdata>=2026.1",
+    "uvicorn>=0.54",
+]
+
+[project.scripts]
+hippocampus = "hippocampus.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hippocampus"]

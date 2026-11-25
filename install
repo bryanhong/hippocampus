@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# Installs hippocampus on this computer, or updates an existing install.
+#
+#   ./install           install, or update after a git pull (keeps settings)
+#   ./install --check   only run the checks
+#
+# It asks for what it needs (which repo folders to index, the port), starts
+# the Docker stack, installs the Claude Code plugin, and tests every piece.
+# Nothing it creates leaves this computer. ./uninstall reverses it.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"
+ENVF="$DIR/.env"
+OVERRIDE="$DIR/compose.override.yaml"
+MODEL=embeddinggemma
+PLUGIN=hippocampus@hippocampus
+
+step() { printf '\n== %s\n' "$*"; }
+ok() { printf '   ok: %s\n' "$*"; }
+did() { printf '   done: %s\n' "$*"; }
+die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
+# Prompts read the terminal even if stdin is a pipe.
+ask() { local a; read -r -p "$1" a </dev/tty; printf '%s' "$a"; }
+yes_no() {   # yes_no "question" default(y|n)
+  local a; a="$(ask "$1 [$([[ $2 == y ]] && echo Y/n || echo y/N)] ")"
+  a="${a:-$2}"; [[ "$a" == [yY]* ]]
+}
+compose() { docker compose --project-directory "$DIR" "$@"; }
+setting() {   # a value from .env, empty if unset
+  [[ -f "$ENVF" ]] || return 0
+  { grep -E "^$1=" "$ENVF" || true; } | tail -1 | cut -d= -f2- | sed 's/^"//; s/"$//'
+}
+
+PASSED=0 FAILED=0
+pass() { printf '   PASS  %s\n' "$*"; PASSED=$((PASSED + 1)); }
+fail() { printf '   FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '         %s\n' "$2"; FAILED=$((FAILED + 1)); }
+warn() { printf '   WARN  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '         %s\n' "$2"; }
+
+code() {   # code URL [curl args...]: HTTP status, 000 if unreachable
+  curl -s -o /dev/null -w '%{http_code}' -m 10 "$@" || true
+}
+with_token() {   # with_token URL [curl args...], token off the command line
+  local url="$1"; shift
+  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -m 30 -H @- "$@" "$url"
+}
+
+# ---------------------------------------------------------------- checks
+checks() {
+  local url="http://localhost:$PORT"
+  step "Checking every piece"
+  PASSED=0 FAILED=0
+  [[ "$(code "$url/health")" == 200 ]] && pass "server answers at $url" \
+    || fail "server doesn't answer at $url" "docker compose --project-directory \"$DIR\" logs server"
+  [[ "$(code "$url/status")" == 401 ]] && pass "a request without the token is refused" \
+    || fail "a request without the token wasn't refused"
+  local c; c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/status" -H @-)"
+  [[ "$c" == 200 ]] && pass "the token works" || fail "the token was refused (HTTP $c)"
+  c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/status" -H @- -H 'Origin: https://example.com')"
+  [[ "$c" == 403 ]] && pass "requests from web pages are refused" || fail "a request from a web page got HTTP $c, not 403"
+  c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/mcp" -H @- -X POST \
+      -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install-check","version":"1"}}}')"
+  [[ "$c" == 200 ]] && pass "MCP answers with the token" || fail "MCP handshake got HTTP $c"
+  if compose exec -T ollama ollama list 2>/dev/null | grep -q "^$MODEL"; then
+    pass "the embedding model ($MODEL) is in the ollama container"
+  else
+    fail "the embedding model isn't pulled" "docker compose --project-directory \"$DIR\" exec ollama ollama pull $MODEL"
+  fi
+  local plugins; plugins="$(claude plugin list 2>/dev/null || true)"
+  if grep -q 'hippocampus' <<<"$plugins"; then pass "the Claude Code plugin is installed"
+  else fail "the Claude Code plugin isn't installed" "Rerun ./install."; fi
+  c="$(with_token "$url/search?q=install%20check&limit=1" -o /dev/null -w '%{http_code}')"
+  [[ "$c" == 200 ]] && pass "search runs" || fail "search got HTTP $c" "docker compose --project-directory \"$DIR\" logs server"
+
+  # The collector: ask it to run now, then wait for its check-in.
+  curl -s -m 5 -X POST "$url/sync" >/dev/null || true
+  local i age="" waited=0
+  for i in $(seq 1 24); do
+    age="$(with_token "$url/status" | /usr/bin/env python3 -c '
+import json, sys
+try: print(json.load(sys.stdin)["collector"]["collector"]["age_seconds"])
+except Exception: pass' 2>/dev/null || true)"
+    [[ -n "$age" && "$age" -le $((waited + 15)) ]] && break
+    sleep 5; waited=$((waited + 5)); age=""
+  done
+  if [[ -n "$age" ]]; then
+    pass "the collector ran and checked in"
+  else
+    local stored
+    stored="$(with_token "$url/status" | /usr/bin/env python3 -c '
+import json, sys
+try: print(sum(v["items"] for v in json.load(sys.stdin)["stored"].values()))
+except Exception: print(0)' 2>/dev/null || echo 0)"
+    warn "the collector hasn't finished a run yet ($stored items stored so far)" \
+      "The first run sends every past conversation and repo; on the CPU that can take a while. Check again later with ./install --check; its progress: docker compose --project-directory \"$DIR\" logs -f collector"
+  fi
+  printf '\n   %d passed, %d failed\n' "$PASSED" "$FAILED"
+}
+
+if [[ "${1:-}" == "--check" ]]; then
+  [[ -f "$ENVF" ]] || die "hippocampus isn't installed here. Run ./install."
+  PORT="$(setting PORT)"; TOKEN="$(setting TOKEN)"
+  checks
+  exit $((FAILED > 0))
+fi
+[[ -z "${1:-}" ]] || die "usage: ./install [--check]"
+
+# ---------------------------------------------------------------- prerequisites
+step "Checking what's needed"
+command -v docker >/dev/null || die "Docker isn't installed. Install Docker Desktop (or Docker Engine on Linux), start it, and rerun."
+docker info >/dev/null 2>&1 || die "Docker isn't running. Start Docker Desktop, wait for it to finish starting, and rerun."
+docker compose version >/dev/null 2>&1 || die "Docker Compose isn't available. Update Docker Desktop."
+command -v claude >/dev/null || die "Claude Code's claude command isn't on PATH. Install Claude Code and rerun."
+for c in curl openssl git python3; do command -v $c >/dev/null || die "$c isn't installed."; done
+ok "Docker, Docker Compose, Claude Code, curl, openssl, git, python3"
+
+# ---------------------------------------------------------------- settings
+step "Settings"
+keep=n
+if [[ -f "$ENVF" ]]; then
+  printf '   Already installed here: port %s, indexing:\n' "$(setting PORT)"
+  sed 's/^/     /' "$DIR/.repos" 2>/dev/null || printf '     (no repo folders)\n'
+  yes_no "   Keep these settings?" y && keep=y
+fi
+TOKEN="$(setting TOKEN)"; PGPASSWORD="$(setting PGPASSWORD)"; PORT="$(setting PORT)"
+[[ -n "$TOKEN" ]] || TOKEN="$(openssl rand -hex 32)"
+[[ -n "$PGPASSWORD" ]] || PGPASSWORD="$(openssl rand -hex 24)"
+REPO_DIRS=()
+if [[ "$keep" == y ]]; then
+  [[ -f "$DIR/.repos" ]] && while IFS= read -r d; do [[ -n "$d" ]] && REPO_DIRS+=("$d"); done <"$DIR/.repos"
+else
+  cat <<'EOF'
+
+   Which folders hold the git repos you want searchable? For each folder:
+   if it's a git repo, it's indexed; otherwise each git repo directly
+   inside it is. Only Markdown files and docs/*.html are read, at each
+   repo's last commit. Enter one folder per line, and an empty line when
+   done. With none, only conversations and memory are indexed.
+EOF
+  suggest=()
+  for d in "$HOME/work" "$HOME/code" "$HOME/src" "$HOME/projects" "$HOME/git" "$HOME/Documents/git"; do
+    [[ -d "$d" ]] && suggest+=("$d")
+  done
+  [[ ${#suggest[@]} -gt 0 ]] && printf '   Found: %s\n' "${suggest[*]/#$HOME/~}"
+  while :; do
+    d="$(ask '   Folder: ')"
+    [[ -z "$d" ]] && break
+    d="${d/#\~/$HOME}"; d="${d%/}"
+    if [[ ! -d "$d" ]]; then printf '   No such folder: %s\n' "$d"; continue; fi
+    d="$(cd "$d" && pwd)"
+    [[ "$d" == *'"'* || "$d" == *'\'* ]] && { printf '   Paths with " or \\ aren'\''t supported.\n'; continue; }
+    REPO_DIRS+=("$d")
+    n=0; [[ -e "$d/.git" ]] && n=1 || n="$(find "$d" -mindepth 2 -maxdepth 2 -name .git 2>/dev/null | wc -l | tr -d ' ')"
+    printf '   added (%s git repo%s)\n' "$n" "$([[ $n == 1 ]] || echo s)"
+  done
+
+  default_port="${PORT:-8765}"
+  while :; do
+    p="$(ask "   Port for the server on this computer [$default_port]: ")"; p="${p:-$default_port}"
+    [[ "$p" =~ ^[0-9]+$ ]] && (( p >= 1024 && p <= 65535 )) || { printf '   A number from 1024 to 65535.\n'; continue; }
+    # Taken by something else? (This install's own server on it is fine.)
+    if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null \
+        && ! [[ "$p" == "$PORT" && "$(code "http://localhost:$p/health")" == 200 ]]; then
+      printf '   Port %s is in use. Pick another.\n' "$p"; continue
+    fi
+    PORT="$p"; break
+  done
+fi
+
+TZNAME="$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p')"
+[[ -n "$TZNAME" ]] || TZNAME="$(cat /etc/timezone 2>/dev/null || echo UTC)"
+
+printf '\n   Port %s, time zone %s, %d repo folder(s):\n' "$PORT" "$TZNAME" "${#REPO_DIRS[@]}"
+for d in "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}"; do printf '     %s\n' "$d"; done
+printf '   Also read: ~/.claude (conversations and memory), read-only.\n'
+yes_no "   Go ahead?" y || die "nothing changed."
+
+# ---------------------------------------------------------------- files
+step "Writing settings"
+mkdir -p "$CONF"
+( umask 077
+  { printf '# Written by ./install. Holds the token and database password: keep it private.\n'
+    printf 'TOKEN=%s\nPGPASSWORD=%s\nPORT=%s\nTZ=%s\n' "$TOKEN" "$PGPASSWORD" "$PORT" "$TZNAME"
+    printf 'HOST_HOME="%s"\nCLAUDE_DIR="%s"\n' "$HOME" "$HOME/.claude"
+  } >"$ENVF.new"
+  mv "$ENVF.new" "$ENVF"
+  printf 'URL=http://localhost:%s\nDIR=%s\n' "$PORT" "$DIR" >"$CONF/config"
+  printf '%s\n' "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}" | sed '/^$/d' >"$DIR/.repos"
+)
+{
+  printf '# Written by ./install: the repo folders to index, read-only.\nservices:\n  collector:\n'
+  if [[ ${#REPO_DIRS[@]} -gt 0 ]]; then
+    printf '    volumes:\n'
+    used=" "
+    for d in "${REPO_DIRS[@]}"; do
+      name="$(basename "$d" | tr -c 'A-Za-z0-9._-\n' '-')"; base="$name"; i=2
+      while [[ "$used" == *" $name "* ]]; do name="$base-$i"; i=$((i + 1)); done
+      used+="$name "
+      printf '      - type: bind\n        source: "%s"\n        target: /repos/%s\n        read_only: true\n' "$d" "$name"
+    done
+  else
+    printf '    volumes: []\n'
+  fi
+} >"$OVERRIDE.new"
+mv "$OVERRIDE.new" "$OVERRIDE"
+did ".env (mode 600), compose.override.yaml, $CONF/config"
+
+# ---------------------------------------------------------------- Docker
+step "Starting the Docker stack (the first build takes a few minutes)"
+# The collector starts last, once the model is there, so its first pass
+# is embedded as it goes.
+if ! compose up -d --build --remove-orphans postgres ollama server >"$CONF/last-up.log" 2>&1; then
+  tail -25 "$CONF/last-up.log"
+  die "docker compose up failed (full output: $CONF/last-up.log)"
+fi
+for i in $(seq 1 60); do
+  [[ "$(code "http://localhost:$PORT/health")" == 200 ]] && break
+  sleep 2
+done
+[[ "$(code "http://localhost:$PORT/health")" == 200 ]] \
+  || die "the server didn't come up. See: docker compose --project-directory \"$DIR\" logs server"
+did "server at http://localhost:$PORT"
+if compose exec -T ollama ollama list 2>/dev/null | grep -q "^$MODEL"; then
+  ok "$MODEL is already pulled"
+else
+  printf '   Pulling the embedding model (%s, about 600 MB)...\n' "$MODEL"
+  compose exec -T ollama ollama pull "$MODEL" >"$CONF/last-pull.log" 2>&1 \
+    || die "pulling $MODEL failed (output: $CONF/last-pull.log)"
+  did "pulled $MODEL"
+fi
+compose up -d collector >>"$CONF/last-up.log" 2>&1 || die "the collector didn't start (output: $CONF/last-up.log)"
+did "collector started"
+
+# ---------------------------------------------------------------- plugin
+step "Claude Code plugin"
+if claude plugin marketplace list 2>/dev/null | grep -q hippocampus; then
+  claude plugin marketplace update hippocampus >/dev/null && ok "marketplace hippocampus (this folder), refreshed"
+else
+  claude plugin marketplace add "$DIR" >/dev/null && did "added marketplace hippocampus (this folder)"
+fi
+if claude plugin list 2>/dev/null | grep -q hippocampus; then
+  claude plugin update "$PLUGIN" >/dev/null 2>&1 || true
+  ok "plugin installed, updated to this version"
+else
+  claude plugin install "$PLUGIN" --scope user >/dev/null && did "installed the plugin"
+fi
+# The token goes in on stdin, never on a command line.
+printf '{"url":"http://localhost:%s","token":"%s"}' "$PORT" "$TOKEN" \
+  | claude plugin configure "$PLUGIN" --values-stdin >/dev/null
+did "set the plugin's server address and token"
+
+# ---------------------------------------------------------------- done
+checks
+if [[ $FAILED -gt 0 ]]; then
+  printf '\nInstalled, but %d check(s) failed; see above.\n' "$FAILED"
+  exit 1
+fi
+cat <<EOF
+
+All set. Start a new Claude Code session (or run /reload-plugins in an
+open one) and the hippocampus tools are there. New conversations are
+picked up within $((${INTERVAL:-300} / 60)) minutes, and right away when a session ends.
+
+To change the repo folders or port, rerun ./install. To remove it, ./uninstall.
+EOF

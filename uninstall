@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Removes everything ./install added: the Claude Code plugin and its
+# marketplace entry, the Docker containers, images and model, and the
+# settings files. Your stored data (the database, the transcript archive)
+# is kept unless you choose to delete it; it asks, and deleting needs you
+# to type "delete".
+#
+# hippocampus installs no LaunchAgents, cron jobs, login items or shell
+# profile lines, and changes no Claude Code settings beyond the plugin, so
+# there's nothing else to undo. Delete this folder yourself afterwards.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"
+ENVF="$DIR/.env"
+OVERRIDE="$DIR/compose.override.yaml"
+PLUGIN=hippocampus@hippocampus
+PROJECT=hippocampus
+DATA_VOLUMES=(pgdata archive state)
+
+step() { printf '\n== %s\n' "$*"; }
+did() { printf '   done: %s\n' "$*"; }
+skip() { printf '   (none) %s\n' "$*"; }
+die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
+ask() { local a; read -r -p "$1" a </dev/tty; printf '%s' "$a"; }
+yes_no() {
+  local a; a="$(ask "$1 [$([[ $2 == y ]] && echo Y/n || echo y/N)] ")"
+  a="${a:-$2}"; [[ "$a" == [yY]* ]]
+}
+compose() { docker compose --project-directory "$DIR" "$@"; }
+
+docker_ok=n
+command -v docker >/dev/null && docker info >/dev/null 2>&1 && docker_ok=y
+claude_ok=n
+command -v claude >/dev/null && claude_ok=y
+
+cat <<EOF
+This removes hippocampus from this computer:
+  * the Claude Code plugin and its marketplace entry
+  * the Docker containers, the hippocampus image, the postgres and ollama
+    images, and the downloaded embedding model
+  * $CONF and compose.override.yaml
+EOF
+[[ $docker_ok == y ]] || printf '\n   Docker isn'\''t running, so the containers and data can'\''t be removed now.\n   Start Docker and rerun to remove them too.\n'
+yes_no $'\nRemove hippocampus?' n || die "nothing changed."
+
+purge=n
+if [[ $docker_ok == y ]] && docker volume ls -q | grep -q "^${PROJECT}_pgdata$"; then
+  cat <<'EOF'
+
+Your stored data: every indexed conversation, memory file and repo
+section, and the archive of whole transcripts (which may be the only copy
+of conversations Claude Code has since cleaned up).
+EOF
+  if yes_no "Delete the stored data too? It can't be undone." n; then
+    if yes_no "Save a database dump in this folder first?" y; then
+      compose up -d postgres >/dev/null 2>&1
+      for i in $(seq 1 30); do compose exec -T postgres pg_isready -q -U hippocampus 2>/dev/null && break; sleep 1; done
+      dump="$DIR/hippocampus-$(date +%Y-%m-%d-%H%M).dump"
+      compose exec -T postgres pg_dump -U hippocampus -Fc hippocampus >"$dump" || die "the dump failed; nothing deleted"
+      did "saved $dump ($(du -h "$dump" | cut -f1)). It holds your conversations: keep it private"
+    fi
+    [[ "$(ask 'Type delete to confirm: ')" == delete ]] && purge=y || printf '   Keeping the data.\n'
+  fi
+fi
+
+step "Claude Code plugin"
+if [[ $claude_ok == y ]]; then
+  if claude plugin list 2>/dev/null | grep -q hippocampus; then
+    claude plugin uninstall "$PLUGIN" >/dev/null && did "uninstalled the plugin"
+  else skip "plugin"; fi
+  if claude plugin marketplace list 2>/dev/null | grep -q hippocampus; then
+    claude plugin marketplace remove hippocampus >/dev/null && did "removed the marketplace entry"
+  else skip "marketplace entry"; fi
+else
+  printf '   claude isn'\''t on PATH; remove the plugin from Claude Code with /plugin.\n'
+fi
+
+step "Docker"
+if [[ $docker_ok == y ]]; then
+  if [[ -f "$ENVF" ]]; then
+    compose down --rmi all --remove-orphans >/dev/null 2>&1 && did "stopped and removed the containers and images"
+  else
+    docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker rm -f >/dev/null
+    did "removed any leftover containers"
+  fi
+  docker image rm hippocampus:local >/dev/null 2>&1 || true
+  docker volume rm "${PROJECT}_models" >/dev/null 2>&1 && did "removed the embedding model" || true
+  if [[ $purge == y ]]; then
+    for v in "${DATA_VOLUMES[@]}"; do docker volume rm "${PROJECT}_$v" >/dev/null 2>&1 || true; done
+    did "deleted the stored data"
+  else
+    printf '   kept: Docker volumes %s\n' "$(printf "${PROJECT}_%s " "${DATA_VOLUMES[@]}")"
+  fi
+fi
+
+step "Files"
+rm -rf "$CONF" && did "removed $CONF"
+rm -f "$OVERRIDE" "$OVERRIDE.new" && did "removed compose.override.yaml"
+if [[ $purge == y ]]; then
+  rm -f "$ENVF" "$DIR/.repos" && did "removed .env and the list of repo folders"
+elif [[ -f "$ENVF" ]]; then
+  # The kept database has the password it was created with; a reinstall
+  # needs .env to open it, and offers the same repo folders again.
+  printf '   kept: .env, which the kept data needs, and the list of repo folders\n'
+fi
+
+step "Checking nothing is left"
+left=0
+if [[ $claude_ok == y ]]; then
+  claude plugin list 2>/dev/null | grep -q hippocampus && { printf '   still installed: the plugin\n'; left=1; }
+  claude plugin marketplace list 2>/dev/null | grep -q hippocampus && { printf '   still there: the marketplace entry\n'; left=1; }
+fi
+if [[ $docker_ok == y ]]; then
+  [[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT")" ]] && { printf '   still there: containers\n'; left=1; }
+  docker image inspect hippocampus:local >/dev/null 2>&1 && { printf '   still there: the hippocampus image\n'; left=1; }
+  if [[ $purge == y ]]; then
+    docker volume ls -q | grep -q "^${PROJECT}_" && { printf '   still there: data volumes\n'; left=1; }
+  fi
+fi
+[[ -e "$CONF" ]] && { printf '   still there: %s\n' "$CONF"; left=1; }
+if [[ $left == 0 ]]; then
+  printf '   nothing left'
+  [[ $purge == y ]] && printf '.\n' || printf ' except the kept data (Docker volumes, .env, .repos).\n'
+  printf '\nhippocampus is removed. Restart open Claude Code sessions, then delete this folder:\n  %s\n' "$DIR"
+  [[ $purge == y ]] || printf 'Keep the folder (or its .env) if you might reinstall and want the data back.\n'
+else
+  exit 1
+fi

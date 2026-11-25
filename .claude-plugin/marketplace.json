@@ -1,0 +1,11 @@
+{
+  "name": "hippocampus",
+  "owner": { "name": "hippocampus" },
+  "plugins": [
+    {
+      "name": "hippocampus",
+      "source": "./plugin",
+      "description": "Search your past Claude Code conversations, memory and repo docs, kept on your own computer"
+    }
+  ]
+}

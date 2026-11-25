@@ -1,0 +1,11 @@
+#!/bin/sh
+# Says so in the session when the hippocampus server isn't answering, so
+# search failing isn't a mystery. Silent when it's up.
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus/config"
+[ -f "$conf" ] || exit 0
+url=$(sed -n 's/^URL=//p' "$conf")
+dir=$(sed -n 's/^DIR=//p' "$conf")
+if ! curl -fsS -m 3 "$url/health" >/dev/null 2>&1; then
+  echo "hippocampus isn't answering at $url, so searching past conversations won't work this session. Start Docker, then run: docker compose --project-directory \"$dir\" up -d"
+fi
+exit 0

@@ -1,0 +1,76 @@
+# hippocampus: everything runs here, on this computer. ./install writes .env
+# (the token, the database password, the port) and compose.override.yaml
+# (the repo folders to index), then starts this.
+name: hippocampus
+
+services:
+  postgres:
+    # The digest is the multi-platform index: Apple silicon, Intel, Linux.
+    image: pgvector/pgvector:0.8.7-pg16-bookworm@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    environment:
+      POSTGRES_DB: hippocampus
+      POSTGRES_USER: hippocampus
+      POSTGRES_PASSWORD: ${PGPASSWORD:?run ./install}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hippocampus", "-d", "hippocampus"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  ollama:
+    # Embeddings, on the CPU: Docker on a Mac can't use the GPU, and the
+    # model is small. ./install pulls the model into the models volume.
+    image: ollama/ollama:0.32.14@sha256:9d30908e41144b1f1da89b9d8e33c07e4aeb43ff41a8660241b1686e2cc330ad
+    volumes:
+      - models:/root/.ollama
+    restart: unless-stopped
+
+  server:
+    build: .
+    image: hippocampus:local
+    environment:
+      PGHOST: postgres
+      PGPASSWORD: ${PGPASSWORD}
+      TOKEN: ${TOKEN:?run ./install}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      EMBED_MODEL: ${EMBED_MODEL:-embeddinggemma}
+      TZ: ${TZ:-UTC}
+    # Only this computer can reach it.
+    ports:
+      - "127.0.0.1:${PORT:?run ./install}:8000"
+    volumes:
+      - archive:/archive
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 10s
+      retries: 30
+    restart: unless-stopped
+
+  collector:
+    image: hippocampus:local
+    command: ["python", "-m", "hippocampus.collector"]
+    environment:
+      SERVER_URL: http://server:8000
+      TOKEN: ${TOKEN}
+      HOST_HOME: ${HOST_HOME:-}
+      INTERVAL: ${INTERVAL:-300}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${CLAUDE_DIR:?run ./install}:/claude:ro
+      - state:/state
+      # compose.override.yaml adds each repo folder at /repos/<name>.
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  archive:
+  models:
+  state:

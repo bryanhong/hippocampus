@@ -1,0 +1,41 @@
+"""Settings, all from the environment (compose.yaml passes them from .env)."""
+import os
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def local_zone() -> ZoneInfo:
+    """The computer's time zone, which install passes in as TZ."""
+    try:
+        return ZoneInfo(os.environ.get("TZ") or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+@dataclass(frozen=True)
+class Config:
+    pg_conninfo: str
+    ollama_url: str
+    embed_model: str
+    archive_dir: str
+    token: str | None
+    allowed_hosts: frozenset
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        e = os.environ
+        conninfo = (
+            f"host={e.get('PGHOST', 'postgres')} port={e.get('PGPORT', '5432')} "
+            f"dbname={e.get('PGDATABASE', 'hippocampus')} user={e.get('PGUSER', 'hippocampus')} "
+            f"password={e.get('PGPASSWORD', '')}"
+        )
+        hosts = {"localhost", "127.0.0.1", "[::1]", "server"}
+        hosts.update(h.strip() for h in e.get("ALLOWED_HOSTS", "").split(",") if h.strip())
+        return cls(
+            pg_conninfo=conninfo,
+            ollama_url=e.get("OLLAMA_URL", "http://ollama:11434").rstrip("/"),
+            embed_model=e.get("EMBED_MODEL", "embeddinggemma"),
+            archive_dir=e.get("ARCHIVE_DIR", "/archive"),
+            token=(e.get("TOKEN") or "").strip() or None,
+            allowed_hosts=frozenset(hosts),
+        )
