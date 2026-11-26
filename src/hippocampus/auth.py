@@ -9,17 +9,18 @@ answers. Three checks stop that:
     name. A rebinding page sends its own domain name here.
   * A request with an Origin header came from a web page; it's refused.
     Claude Code and the collector don't send one.
-  * Everything except /health and /sync needs the bearer token.
+  * Everything except /health, /sync and /repos/check needs the token.
 
-/health and /sync are open because they reveal and change nothing: one
-says the server is up, the other asks the collector to run now.
+Those three are open because they reveal and change almost nothing: the
+server is up; run the collector now; whether one given repo is indexed
+(the plugin's session-start hook asks, and hooks don't get the token).
 """
 import hmac
 import logging
 
 _log = logging.getLogger("hippocampus.auth")
 
-OPEN_PATHS = frozenset({"/health", "/sync"})
+OPEN_PATHS = frozenset({"/health", "/sync", "/repos/check"})
 
 # Newer MCP clients probe these to discover OAuth before presenting a bearer
 # token. There's no OAuth here; letting them reach the app gets a plain 404

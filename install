@@ -4,102 +4,33 @@
 #   ./install           install, or update after a git pull (keeps settings)
 #   ./install --check   only run the checks
 #
-# It asks for what it needs (which repo folders to index, the port), starts
-# the Docker stack, installs the Claude Code plugin, and tests every piece.
+# It asks for what it needs (the folders your repos live in, the port,
+# where embeddings come from), starts the Docker stack, installs the
+# Claude Code plugin, asks which repos to index, and tests every piece.
 # Nothing it creates leaves this computer. ./uninstall reverses it.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"
-ENVF="$DIR/.env"
+source "$DIR/lib/common.sh"
 OVERRIDE="$DIR/compose.override.yaml"
-MODEL=embeddinggemma
 PLUGIN=hippocampus@hippocampus
-
-step() { printf '\n== %s\n' "$*"; }
-ok() { printf '   ok: %s\n' "$*"; }
-did() { printf '   done: %s\n' "$*"; }
-die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
-# Prompts read the terminal even if stdin is a pipe.
-ask() { local a; read -r -p "$1" a </dev/tty; printf '%s' "$a"; }
-yes_no() {   # yes_no "question" default(y|n)
-  local a; a="$(ask "$1 [$([[ $2 == y ]] && echo Y/n || echo y/N)] ")"
-  a="${a:-$2}"; [[ "$a" == [yY]* ]]
-}
-compose() { docker compose --project-directory "$DIR" "$@"; }
-setting() {   # a value from .env, empty if unset
-  [[ -f "$ENVF" ]] || return 0
-  { grep -E "^$1=" "$ENVF" || true; } | tail -1 | cut -d= -f2- | sed 's/^"//; s/"$//'
-}
-
-# Claude's memory folders the collector can't see through ~/.claude:
-# autoMemoryDirectory (user settings) when it's anywhere else, and the
-# folder ~/.claude/memory links to when it's a symlink (links don't resolve
-# inside a container). Prints "name<TAB>path" per folder to mount at
-# /memory/<name>; problems go to stderr.
-outside_memory() {
-  python3 - "$HOME" <<'PY'
-import glob, json, os, re, sys
-home = sys.argv[1]
-claude = os.path.join(home, ".claude")
-real = os.path.realpath
-out, covered = [], set()
-m = os.path.join(claude, "memory")
-if os.path.islink(m):
-    if os.path.isdir(m):
-        out.append(("claude", real(m)))
-    else:
-        print(f"~/.claude/memory links to {os.readlink(m)}, which doesn't exist", file=sys.stderr)
-elif os.path.isdir(m):
-    covered.add(real(m))
-covered.update(real(d) for d in glob.glob(os.path.join(claude, "projects", "*", "memory"))
-               if os.path.isdir(d) and not os.path.islink(d))
-try:
-    v = json.load(open(os.path.join(claude, "settings.json"))).get("autoMemoryDirectory")
-except (OSError, ValueError):
-    v = None
-if v:
-    p = real(os.path.join(home, v[2:]) if v.startswith("~/") else os.path.expanduser(v))
-    if not os.path.isdir(p):
-        print(f"autoMemoryDirectory is {v}, which doesn't exist yet; rerun ./install after Claude "
-              "has written memory there", file=sys.stderr)
-    elif p not in covered and p not in [x for _, x in out]:
-        name = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(p)) or "memory"
-        base, i = name, 2
-        while name in [n for n, _ in out]:
-            name, i = f"{base}-{i}", i + 1
-        out.append((name, p))
-for name, path in out:
-    if '"' in path or "\\" in path:
-        print(f"skipping memory folder {path}: paths with \" or \\ aren't supported", file=sys.stderr)
-    else:
-        print(f"{name}\t{path}")
-PY
-}
 
 PASSED=0 FAILED=0
 pass() { printf '   PASS  %s\n' "$*"; PASSED=$((PASSED + 1)); }
 fail() { printf '   FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '         %s\n' "$2"; FAILED=$((FAILED + 1)); }
 warn() { printf '   WARN  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '         %s\n' "$2"; }
-
-code() {   # code URL [curl args...]: HTTP status, 000 if unreachable
-  curl -s -o /dev/null -w '%{http_code}' -m 10 "$@" || true
-}
-with_token() {   # with_token URL [curl args...], token off the command line
-  local url="$1"; shift
-  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -m 30 -H @- "$@" "$url"
-}
+logs() { printf 'docker compose --project-directory "%s" logs %s' "$DIR" "$1"; }
 
 # ---------------------------------------------------------------- checks
 checks() {
-  local url="http://localhost:$PORT"
+  local url="http://localhost:$PORT" c
   step "Checking every piece"
   PASSED=0 FAILED=0
   [[ "$(code "$url/health")" == 200 ]] && pass "server answers at $url" \
-    || fail "server doesn't answer at $url" "docker compose --project-directory \"$DIR\" logs server"
+    || fail "server doesn't answer at $url" "$(logs server)"
   [[ "$(code "$url/status")" == 401 ]] && pass "a request without the token is refused" \
     || fail "a request without the token wasn't refused"
-  local c; c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/status" -H @-)"
+  c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/status" -H @-)"
   [[ "$c" == 200 ]] && pass "the token works" || fail "the token was refused (HTTP $c)"
   c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/status" -H @- -H 'Origin: https://example.com')"
   [[ "$c" == 403 ]] && pass "requests from web pages are refused" || fail "a request from a web page got HTTP $c, not 403"
@@ -107,84 +38,68 @@ checks() {
       -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
       -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install-check","version":"1"}}}')"
   [[ "$c" == 200 ]] && pass "MCP answers with the token" || fail "MCP handshake got HTTP $c"
-  if compose exec -T ollama ollama list 2>/dev/null | grep -q "^$MODEL"; then
-    pass "the embedding model ($MODEL) is in the ollama container"
-  else
-    fail "the embedding model isn't pulled" "docker compose --project-directory \"$DIR\" exec ollama ollama pull $MODEL"
-  fi
-  local plugins; plugins="$(claude plugin list 2>/dev/null || true)"
-  if grep -q 'hippocampus' <<<"$plugins"; then pass "the Claude Code plugin is installed"
+
+  local emb; emb="$(embed_status)"
+  case "$emb" in
+    MISMATCH*) fail "embeddings: ${emb#MISMATCH: }" "Run ./embedder for how to fix it." ;;
+    "embedder not reachable"*|"model not pulled"*)
+      fail "embeddings: $emb" "$([[ "$(setting EMBEDDER)" == app ]] && echo "Start the Ollama app, or switch: ./embedder docker" || logs ollama)" ;;
+    *) local where="${emb##*(}"; pass "embeddings work: ${where%)}" ;;
+  esac
+
+  if claude plugin list 2>/dev/null | grep -q hippocampus; then pass "the Claude Code plugin is installed"
   else fail "the Claude Code plugin isn't installed" "Rerun ./install."; fi
-  c="$(with_token "$url/search?q=install%20check&limit=1" -o /dev/null -w '%{http_code}')"
-  [[ "$c" == 200 ]] && pass "search runs" || fail "search got HTTP $c" "docker compose --project-directory \"$DIR\" logs server"
+  c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/search?q=install%20check&limit=1" -H @-)"
+  [[ "$c" == 200 ]] && pass "search runs" || fail "search got HTTP $c" "$(logs server)"
 
   # The collector: ask it to run now, then wait for its check-in.
   curl -s -m 5 -X POST "$url/sync" >/dev/null || true
   local i age="" waited=0
   for i in $(seq 1 24); do
-    age="$(with_token "$url/status" | /usr/bin/env python3 -c '
-import json, sys
-try: print(json.load(sys.stdin)["collector"]["collector"]["age_seconds"])
-except Exception: pass' 2>/dev/null || true)"
+    age="$(api GET /status | json "d['collector']['collector']['age_seconds']")"
     [[ -n "$age" && "$age" -le $((waited + 15)) ]] && break
     sleep 5; waited=$((waited + 5)); age=""
   done
   if [[ -n "$age" ]]; then
     pass "the collector ran and checked in"
   else
-    local stored
-    stored="$(with_token "$url/status" | /usr/bin/env python3 -c '
-import json, sys
-try: print(sum(v["items"] for v in json.load(sys.stdin)["stored"].values()))
-except Exception: print(0)' 2>/dev/null || echo 0)"
-    warn "the collector hasn't finished its first run yet ($stored items stored so far)" \
-      "It's reading every past conversation (newest first) and repo. Check again with ./install --check; progress: docker compose --project-directory \"$DIR\" logs -f collector"
+    warn "the collector hasn't finished its first run yet ($(api GET /status | json "sum(v['items'] for v in d['stored'].values())") items stored so far)" \
+      "It's reading every past conversation, newest first. Check again with ./install --check; progress: $(logs '-f collector')"
   fi
-  # Embeddings run in the background after text is stored.
-  local waiting
-  waiting="$(with_token "$url/status" | /usr/bin/env python3 -c '
-import json, sys
-try:
-    s = json.load(sys.stdin)["stored"]
-    print(sum(v["unembedded"] for v in s.values()), sum(v["parts"] for v in s.values()))
-except Exception: print("0 0")' 2>/dev/null || echo "0 0")"
-  if [[ "${waiting%% *}" == 0 ]]; then
-    pass "everything stored is embedded (search by meaning covers it all)"
-  else
-    warn "${waiting%% *} of ${waiting##* } stored parts still waiting for embeddings" \
-      "Exact-word search already covers them; search by meaning fills in newest conversations first. Progress: docker compose --project-directory \"$DIR\" logs -f server"
-  fi
+  local n; n="$(api GET /repos | json "len(d['indexed'])")"
+  pass "${n:-0} repo(s) indexed (./repos to see or change them)"
+
   # Every memory file in ~/.claude/memory and the mounted folders is indexed.
-  local status; status="$(with_token "$url/status")"
+  local status; status="$(api GET /status)"
   { [[ -d "$HOME/.claude/memory" && ! -L "$HOME/.claude/memory" ]] && printf 'claude\t%s\n' "$HOME/.claude/memory"
     [[ -f "$DIR/.memory" ]] && cat "$DIR/.memory"; } | while IFS=$'\t' read -r name path; do
     local have stored
     have="$(find "$path" -maxdepth 1 -type f -name '*.md' ! -name MEMORY.md ! -name README.md 2>/dev/null | wc -l | tr -d ' ')"
-    stored="$(printf '%s' "$status" | python3 -c '
-import json, sys
-try: print(json.load(sys.stdin)["memory_folders"].get(sys.argv[1], 0))
-except Exception: print(0)' "$name")"
-    if [[ "$stored" -ge "$have" ]]; then
-      echo "PASS memory folder $path: $have file(s), all indexed"
-    elif [[ -n "$age" ]]; then
-      echo "FAIL memory folder $path: $stored of $have file(s) indexed"
-    else
-      echo "WARN memory folder $path: $stored of $have file(s) indexed so far; the collector's first run isn't done"
-    fi
+    stored="$(printf '%s' "$status" | json "d['memory_folders'].get('$name', 0)")"
+    if [[ "${stored:-0}" -ge "$have" ]]; then echo "PASS memory folder $path: $have file(s), all indexed"
+    elif [[ -n "$age" ]]; then echo "FAIL memory folder $path: ${stored:-0} of $have file(s) indexed"
+    else echo "WARN memory folder $path: ${stored:-0} of $have file(s) indexed so far; the collector's first run isn't done"; fi
   done >"$CONF/memory-check" 2>&1 || true
   while read -r kind rest; do
     case "$kind" in
       PASS) pass "$rest" ;;
-      FAIL) fail "$rest" "docker compose --project-directory \"$DIR\" logs collector" ;;
+      FAIL) fail "$rest" "$(logs collector)" ;;
       WARN) warn "$rest" ;;
     esac
   done <"$CONF/memory-check"
+
+  case "$emb" in
+    "everything embedded"*) ;;
+    MISMATCH*|"embedder not reachable"*|"model not pulled"*) ;;
+    *) warn "${emb%% (*}" "Exact-word search already covers them; search by meaning fills in newest conversations first. ./embedder shows progress; ./embedder app uses the GPU if you have the Ollama app." ;;
+  esac
   printf '\n   %d passed, %d failed\n' "$PASSED" "$FAILED"
 }
 
 if [[ "${1:-}" == "--check" ]]; then
   [[ -f "$ENVF" ]] || die "hippocampus isn't installed here. Run ./install."
   PORT="$(setting PORT)"; TOKEN="$(setting TOKEN)"
+  mkdir -p "$CONF"
   checks
   exit $((FAILED > 0))
 fi
@@ -203,24 +118,28 @@ ok "Docker, Docker Compose, Claude Code, curl, openssl, git, python3"
 step "Settings"
 keep=n
 if [[ -f "$ENVF" ]]; then
-  printf '   Already installed here: port %s, indexing:\n' "$(setting PORT)"
-  sed 's/^/     /' "$DIR/.repos" 2>/dev/null || printf '     (no repo folders)\n'
+  e="$(setting EMBEDDER)"
+  printf '   Already installed here: port %s, embeddings from %s, repos can be indexed from:\n' \
+    "$(setting PORT)" "$([[ $e == app ]] && echo 'the Ollama app' || echo Docker)"
+  sed 's/^/     /' "$DIR/.repos" 2>/dev/null || printf '     (no folders)\n'
   yes_no "   Keep these settings?" y && keep=y
 fi
 TOKEN="$(setting TOKEN)"; PGPASSWORD="$(setting PGPASSWORD)"; PORT="$(setting PORT)"
+EMBEDDER="$(setting EMBEDDER)"; EMBEDDER="${EMBEDDER:-docker}"
+CORES="$(setting OLLAMA_CPUS)"; CORES="${CORES:-$(default_cores)}"
 [[ -n "$TOKEN" ]] || TOKEN="$(openssl rand -hex 32)"
 [[ -n "$PGPASSWORD" ]] || PGPASSWORD="$(openssl rand -hex 24)"
-REPO_DIRS=()
+ROOTS=()
 if [[ "$keep" == y ]]; then
-  [[ -f "$DIR/.repos" ]] && while IFS= read -r d; do [[ -n "$d" ]] && REPO_DIRS+=("$d"); done <"$DIR/.repos"
+  [[ -f "$DIR/.repos" ]] && while IFS= read -r d; do [[ -n "$d" ]] && ROOTS+=("$d"); done <"$DIR/.repos"
 else
   cat <<'EOF'
 
-   Which folders hold the git repos you want searchable? For each folder:
-   if it's a git repo, it's indexed; otherwise each git repo directly
-   inside it is. Only Markdown files and docs/*.html are read, at each
-   repo's last commit. Enter one folder per line, and an empty line when
-   done. With none, only conversations and memory are indexed.
+   Which folders do your git repos live in? Next you choose which repos
+   to index; any repo in these folders can be added later by asking
+   Claude ("index this repo") or with ./repos. A folder that's a repo
+   itself counts too. Only Markdown files and docs/*.html are read, at
+   each repo's last commit. One folder per line, an empty line when done.
 EOF
   suggest=()
   for d in "$HOME/work" "$HOME/code" "$HOME/src" "$HOME/projects" "$HOME/git" "$HOME/Documents/git"; do
@@ -234,7 +153,7 @@ EOF
     if [[ ! -d "$d" ]]; then printf '   No such folder: %s\n' "$d"; continue; fi
     d="$(cd "$d" && pwd)"
     [[ "$d" == *'"'* || "$d" == *'\'* ]] && { printf '   Paths with " or \\ aren'\''t supported.\n'; continue; }
-    REPO_DIRS+=("$d")
+    ROOTS+=("$d")
     n=0; [[ -e "$d/.git" ]] && n=1 || n="$(find "$d" -mindepth 2 -maxdepth 2 -name .git 2>/dev/null | wc -l | tr -d ' ')"
     printf '   added (%s git repo%s)\n' "$n" "$([[ $n == 1 ]] || echo s)"
   done
@@ -250,13 +169,42 @@ EOF
     fi
     PORT="$p"; break
   done
+
+  cat <<'EOF'
+
+   Embeddings (what makes search by meaning work) run in Docker on the
+   CPU: about one passage a second on an M4. Fine day to day, but the
+   first pass over a long history or many repos takes hours and keeps
+   the CPU busy. The Ollama app on a Mac uses the GPU and is much faster.
+   ./embedder switches either way at any time; your data stays put.
+EOF
+  if [[ "$(uname)" == Darwin ]] && app_running; then
+    a="$(ask "   The Ollama app is running. Use [a]pp or [d]ocker? [a] ")"
+    [[ "${a:-a}" == [dD]* ]] && EMBEDDER=docker || EMBEDDER=app
+  else
+    EMBEDDER=docker
+    [[ "$(uname)" == Darwin ]] && printf '   The Ollama app isn'\''t running, so Docker. With the app later: ./embedder app\n'
+  fi
+  if [[ "$EMBEDDER" == docker ]]; then
+    total="$(docker info --format '{{.NCPU}}' 2>/dev/null || echo 2)"
+    while :; do
+      c="$(ask "   CPU cores embedding may use, of $total [$CORES]: ")"; c="${c:-$CORES}"
+      [[ "$c" =~ ^[0-9]+$ ]] && (( c >= 1 && c <= total )) && { CORES="$c"; break; }
+      printf '   A whole number from 1 to %s.\n' "$total"
+    done
+  fi
+fi
+if [[ "$EMBEDDER" == app ]]; then
+  app_running || die "embeddings are set to the Ollama app, but it isn't running at $APP_URL. Start it, or rerun and choose Docker (or ./embedder docker)."
 fi
 
 TZNAME="$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*zoneinfo/||p')"
 [[ -n "$TZNAME" ]] || TZNAME="$(cat /etc/timezone 2>/dev/null || echo UTC)"
 
-printf '\n   Port %s, time zone %s, %d repo folder(s):\n' "$PORT" "$TZNAME" "${#REPO_DIRS[@]}"
-for d in "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}"; do printf '     %s\n' "$d"; done
+printf '\n   Port %s, time zone %s, embeddings from %s%s.\n' "$PORT" "$TZNAME" \
+  "$([[ $EMBEDDER == app ]] && echo 'the Ollama app' || echo 'Docker')" "$([[ $EMBEDDER == docker ]] && echo " on $CORES cores")"
+printf '   Repos can be indexed from %d folder(s):\n' "${#ROOTS[@]}"
+for d in "${ROOTS[@]+"${ROOTS[@]}"}"; do printf '     %s\n' "$d"; done
 printf '   Also read: ~/.claude (conversations and memory), read-only.\n'
 MEMORY_MOUNTS="$(outside_memory)"
 if [[ -n "$MEMORY_MOUNTS" ]]; then
@@ -268,60 +216,69 @@ yes_no "   Go ahead?" y || die "nothing changed."
 # ---------------------------------------------------------------- files
 step "Writing settings"
 mkdir -p "$CONF"
+if [[ "$EMBEDDER" == app ]]; then OURL="$APP_URL_FROM_DOCKER" PROFILES=""
+else OURL="$DOCKER_OLLAMA_URL" PROFILES=docker-embeddings; fi
 ( umask 077
   { printf '# Written by ./install. Holds the token and database password: keep it private.\n'
     printf 'TOKEN=%s\nPGPASSWORD=%s\nPORT=%s\nTZ=%s\n' "$TOKEN" "$PGPASSWORD" "$PORT" "$TZNAME"
     printf 'HOST_HOME="%s"\nCLAUDE_DIR="%s"\n' "$HOME" "$HOME/.claude"
+    printf 'EMBEDDER=%s\nOLLAMA_URL=%s\nCOMPOSE_PROFILES=%s\nOLLAMA_CPUS=%s\n' "$EMBEDDER" "$OURL" "$PROFILES" "$CORES"
   } >"$ENVF.new"
   mv "$ENVF.new" "$ENVF"
   printf 'URL=http://localhost:%s\nDIR=%s\n' "$PORT" "$DIR" >"$CONF/config"
-  printf '%s\n' "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}" | sed '/^$/d' >"$DIR/.repos"
+  printf '%s\n' "${ROOTS[@]+"${ROOTS[@]}"}" | sed '/^$/d' >"$DIR/.repos"
 )
 printf '%s\n' "$MEMORY_MOUNTS" | sed '/^$/d' >"$DIR/.memory"
+
+# Mount names for the repo folders, and roots.json mapping them back.
+names=() used=" "
+for d in "${ROOTS[@]+"${ROOTS[@]}"}"; do
+  name="$(basename "$d" | tr -c 'A-Za-z0-9._-\n' '-')"; base="$name"; i=2
+  while [[ "$used" == *" $name "* ]]; do name="$base-$i"; i=$((i + 1)); done
+  used+="$name "; names+=("$name")
+done
+python3 - "$DIR/.roots.json" "${#ROOTS[@]}" "${names[@]+"${names[@]}"}" "${ROOTS[@]+"${ROOTS[@]}"}" <<'PY'
+import json, sys
+out, n = sys.argv[1], int(sys.argv[2])
+names, paths = sys.argv[3:3 + n], sys.argv[3 + n:]
+json.dump(dict(zip(names, paths)), open(out, "w"), indent=1)
+PY
+mount_repos() {
+  local i
+  for i in "${!names[@]}"; do
+    printf '      - type: bind\n        source: "%s"\n        target: /repos/%s\n        read_only: true\n' "${ROOTS[$i]}" "${names[$i]}"
+  done
+  printf '      - type: bind\n        source: "%s"\n        target: /config/roots.json\n        read_only: true\n' "$DIR/.roots.json"
+}
 {
-  printf '# Written by ./install: the repo folders and outside memory folders, read-only.\nservices:\n  collector:\n'
-  if [[ ${#REPO_DIRS[@]} -gt 0 || -n "$MEMORY_MOUNTS" ]]; then
-    printf '    volumes:\n'
-    used=" "
-    for d in "${REPO_DIRS[@]+"${REPO_DIRS[@]}"}"; do
-      name="$(basename "$d" | tr -c 'A-Za-z0-9._-\n' '-')"; base="$name"; i=2
-      while [[ "$used" == *" $name "* ]]; do name="$base-$i"; i=$((i + 1)); done
-      used+="$name "
-      printf '      - type: bind\n        source: "%s"\n        target: /repos/%s\n        read_only: true\n' "$d" "$name"
-    done
-    while IFS=$'\t' read -r name d; do
-      [[ -n "$name" ]] || continue
-      printf '      - type: bind\n        source: "%s"\n        target: /memory/%s\n        read_only: true\n' "$d" "$name"
-    done <<<"$MEMORY_MOUNTS"
-  else
-    printf '    volumes: []\n'
-  fi
+  printf '# Written by ./install: the repo folders and outside memory folders, read-only.\nservices:\n'
+  printf '  server:\n    volumes:\n'
+  mount_repos
+  printf '  collector:\n    volumes:\n'
+  mount_repos
+  while IFS=$'\t' read -r name d; do
+    [[ -n "$name" ]] || continue
+    printf '      - type: bind\n        source: "%s"\n        target: /memory/%s\n        read_only: true\n' "$d" "$name"
+  done <<<"$MEMORY_MOUNTS"
 } >"$OVERRIDE.new"
 mv "$OVERRIDE.new" "$OVERRIDE"
-did ".env (mode 600), compose.override.yaml, $CONF/config"
+did ".env (mode 600), compose.override.yaml, .roots.json, $CONF/config"
 
 # ---------------------------------------------------------------- Docker
 step "Starting the Docker stack (the first build takes a few minutes)"
-# The collector starts last, once the model is there, so its first pass
-# is embedded as it goes.
-if ! compose up -d --build --remove-orphans postgres ollama server >"$CONF/last-up.log" 2>&1; then
+# The collector starts last, once the model is there.
+services=(postgres server); [[ "$EMBEDDER" == docker ]] && services+=(ollama)
+if ! compose up -d --build --remove-orphans "${services[@]}" >"$CONF/last-up.log" 2>&1; then
   tail -25 "$CONF/last-up.log"
   die "docker compose up failed (full output: $CONF/last-up.log)"
 fi
-for i in $(seq 1 60); do
-  [[ "$(code "http://localhost:$PORT/health")" == 200 ]] && break
-  sleep 2
-done
-[[ "$(code "http://localhost:$PORT/health")" == 200 ]] \
-  || die "the server didn't come up. See: docker compose --project-directory \"$DIR\" logs server"
+wait_health || die "the server didn't come up. See: $(logs server)"
 did "server at http://localhost:$PORT"
-if compose exec -T ollama ollama list 2>/dev/null | grep -q "^$MODEL"; then
-  ok "$MODEL is already pulled"
+if [[ "$EMBEDDER" == docker ]]; then
+  if docker_has_model; then ok "$MODEL is in the ollama container"; else docker_pull; did "pulled $MODEL"; fi
 else
-  printf '   Pulling the embedding model (%s, about 600 MB)...\n' "$MODEL"
-  compose exec -T ollama ollama pull "$MODEL" >"$CONF/last-pull.log" 2>&1 \
-    || die "pulling $MODEL failed (output: $CONF/last-pull.log)"
-  did "pulled $MODEL"
+  compose stop ollama >/dev/null 2>&1 || true
+  if [[ -n "$(app_build)" ]]; then ok "$MODEL is in the Ollama app"; else app_pull; did "pulled $MODEL into the Ollama app"; fi
 fi
 compose up -d collector >>"$CONF/last-up.log" 2>&1 || die "the collector didn't start (output: $CONF/last-up.log)"
 did "collector started"
@@ -344,6 +301,40 @@ printf '{"url":"http://localhost:%s","token":"%s"}' "$PORT" "$TOKEN" \
   | claude plugin configure "$PLUGIN" --values-stdin >/dev/null
 did "set the plugin's server address and token"
 
+# ---------------------------------------------------------------- repos
+step "Repos to index"
+info="$(api GET /repos)"
+nfound="$(json "len(d['found'])" <<<"$info")"; nindexed="$(json "len(d['indexed'])" <<<"$info")"
+older="$(api GET /status | json "d['stored'].get('doc', {}).get('items', 0)")"
+if [[ "${nindexed:-0}" -gt 0 ]]; then
+  ok "$nindexed repo(s) indexed; ./repos (or Claude) adds and removes them"
+elif [[ "${nfound:-0}" -eq 0 ]]; then
+  ok "no git repos in the folders given; add folders by rerunning ./install"
+else
+  [[ "${older:-0}" -gt 0 ]] && printf '   The previous version indexed every repo in these folders. Now you choose.\n'
+  cat <<EOF
+   Found $nfound repos. Each one indexed adds embedding work (the first
+   pass is the slow part). You can add any of them later: ask Claude to
+   "index this repo", or ./repos add <name>.
+EOF
+  a="$(ask "   Index [n]one for now, [s]ome (type their names), or [a]ll $nfound? [n] ")"
+  case "${a:-n}" in
+    [aA]*) api POST /repos/add '{"all": true}' >/dev/null; did "indexing all $nfound" ;;
+    [sS]*)
+      json "'\n'.join('     ' + p.rsplit('/', 1)[-1] for p in d['found'])" <<<"$info"
+      while :; do
+        r="$(ask '   Repo name (empty to finish): ')"; [[ -z "$r" ]] && break
+        api POST /repos/add "{\"path\": $(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$r")}" \
+          | json "('   ' + d['result'] + ': ' + d['path']) if d.get('ok') else ('   ' + d['error'])"
+      done ;;
+    *) ok "none yet" ;;
+  esac
+  if [[ "${older:-0}" -gt 0 ]]; then
+    api POST /repos/cleanup | json "'   done: deleted ' + str(d['deleted']) + ' stored parts of repos no longer indexed'"
+  fi
+  curl -s -m 5 -X POST "http://localhost:$PORT/sync" >/dev/null || true
+fi
+
 # ---------------------------------------------------------------- done
 checks
 if [[ $FAILED -gt 0 ]]; then
@@ -354,7 +345,10 @@ cat <<EOF
 
 All set. Start a new Claude Code session (or run /reload-plugins in an
 open one) and the hippocampus tools are there. New conversations are
-picked up within $((${INTERVAL:-300} / 60)) minutes, and right away when a session ends.
+picked up within 5 minutes, and right away when a session ends.
 
-To change the repo folders or port, rerun ./install. To remove it, ./uninstall.
+  ./repos       which repos are indexed; add or remove (or ask Claude)
+  ./embedder    embedding progress; switch between Docker and the Ollama app
+  ./install     change folders, port or cores; update after a git pull
+  ./uninstall   remove it
 EOF

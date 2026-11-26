@@ -8,7 +8,7 @@ description: Search past Claude Code conversations, memory and repo docs with th
 The `hippocampus` MCP server holds every Claude Code conversation on this
 computer (the user's messages and Claude's text replies, without tool
 output), Claude's memory files, and the Markdown and `docs/*.html` files of
-the repos the user chose at install. It runs locally; nothing leaves the
+the repos the user chose to index. It runs locally; nothing leaves the
 computer.
 
 ## When to search
@@ -29,6 +29,20 @@ computer.
    - `since` / `until`: `YYYY-MM-DD`.
 2. For a conversation result, call `exchanges` with its `session_id` and
    `ref` to read what came before and after.
+
+## Which repos are indexed
+
+Only repos the user chose are indexed: conversations and memory always
+are, repo docs only for listed repos.
+
+- `list_repos` shows indexed repos, and the repos that could be.
+- `index_repo` adds one: pass the current working directory or the
+  repo's folder name. Ask the user first; offer it once when they work in
+  a repo that isn't indexed, and don't push. It's indexed within a minute.
+- `unindex_repo` removes one and deletes its stored sections; ask first.
+- A repo outside the folders chosen at install can't be added from here:
+  tell the user to rerun `./install` in the hippocampus folder and add its
+  parent folder.
 
 ## Weighing results
 

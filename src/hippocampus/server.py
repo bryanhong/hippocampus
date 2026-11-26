@@ -10,6 +10,7 @@ from fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from hippocampus import repos as R
 from hippocampus import text as T
 from hippocampus.config import Config, local_zone
 from hippocampus.db import DB, Item
@@ -30,7 +31,10 @@ def build_server(cfg: Config) -> FastMCP:
     db = DB(cfg.pg_conninfo)
     embedder = Embedder(cfg.ollama_url, cfg.embed_model)
     zone = local_zone()
-    state = {"ready": False, "sync_requested": 0.0}
+    # mismatch: set when the embedder runs a different model build than the
+    # stored embeddings were made with; vectors from two builds can't be
+    # compared, so embedding and vector search pause until it's fixed.
+    state = {"ready": False, "sync_requested": 0.0, "rate": None, "mismatch": None}
     open_lock = asyncio.Lock()
     wake = asyncio.Event()
 
@@ -48,6 +52,29 @@ def build_server(cfg: Config) -> FastMCP:
                 state["ready"] = True
                 asyncio.get_running_loop().create_task(fill_forever())
 
+    async def model_digest() -> str | None:
+        """The embedding model's build (first 12 of its digest) at the embedder, or None."""
+        tags = (await embedder.client.get(f"{cfg.ollama_url}/api/tags", timeout=5)).json()
+        for m in tags.get("models", []):
+            if m.get("name", "").split(":")[0] == cfg.embed_model and m.get("digest"):
+                return m["digest"].split(":")[-1][:12]
+        return None
+
+    async def build_check() -> str | None:
+        """This embedder's model build, if it matches what's stored; else
+        sets state["mismatch"] and returns None."""
+        digest = await model_digest()
+        if digest is None:
+            raise RuntimeError(f"{cfg.embed_model} isn't available at {cfg.ollama_url}")
+        this = f"{cfg.embed_model}@{digest}"
+        stored = {m for m in await db.stored_models() if m and "@" in m}
+        if stored and this not in stored:
+            state["mismatch"] = (f"the embedder at {cfg.ollama_url} has {this}, but stored embeddings "
+                                 f"were made with {', '.join(sorted(stored))}")
+            return None
+        state["mismatch"] = None
+        return this
+
     async def fill_forever() -> None:
         """Embeds stored parts in the background, newest conversations first.
 
@@ -59,9 +86,16 @@ def build_server(cfg: Config) -> FastMCP:
         while True:
             done, started = 0, time.monotonic()
             try:
-                while rows := await db.missing_embeddings(EMBED_BATCH):
+                build = await build_check()
+                if build is None:
+                    _log.warning("not embedding: %s", state["mismatch"])
+                while build and (rows := await db.missing_embeddings(EMBED_BATCH)):
+                    t0 = time.monotonic()
                     vecs = await embedder.embed([doc_prompt(r["title"], r["text"]) for r in rows])
-                    await db.set_embeddings([(r["id"], v) for r, v in zip(rows, vecs)], cfg.embed_model)
+                    await db.set_embeddings([(r["id"], v) for r, v in zip(rows, vecs)], build)
+                    # Parts a second, smoothed, for /status's time estimate.
+                    r = len(rows) / max(time.monotonic() - t0, 1e-3)
+                    state["rate"] = r if state["rate"] is None else 0.8 * state["rate"] + 0.2 * r
                     done += len(rows)
                     if done % 500 < EMBED_BATCH:
                         _log.info("embedded %d parts so far (%.1f a second)",
@@ -103,7 +137,19 @@ def build_server(cfg: Config) -> FastMCP:
         now = datetime.now(zone)
         runs = {name: {"last_ok": when(t), "age_seconds": round((now - t).total_seconds())}
                 for name, t in sorted((await db.senders()).items())}
-        return JSONResponse({"stored": s, "memory_folders": await db.memory_folders(), "collector": runs})
+        waiting = sum(v["unembedded"] for v in s.values())
+        rate = state["rate"]
+        embedder_info = {"url": cfg.ollama_url, "model": cfg.embed_model, "reachable": False, "build": None}
+        try:
+            embedder_info["build"] = await build_check()
+            embedder_info["reachable"] = True
+        except Exception:
+            pass
+        embedder_info.update(mismatch=state["mismatch"], stored_builds=await db.stored_models(),
+                             waiting=waiting, per_second=round(rate, 2) if rate else None,
+                             minutes_left=round(waiting / rate / 60) if rate and waiting else 0)
+        return JSONResponse({"stored": s, "memory_folders": await db.memory_folders(),
+                             "repos": len(await db.repos()), "embeddings": embedder_info, "collector": runs})
 
     @mcp.custom_route("/heartbeat", methods=["POST"])
     async def heartbeat(request: Request) -> JSONResponse:
@@ -177,15 +223,127 @@ def build_server(cfg: Config) -> FastMCP:
         os.replace(tmp, path)
         return JSONResponse({"stored": os.path.basename(path), "bytes": len(data)})
 
+    # ------------------------------------------------------------ repos
+
+    async def repo_list() -> list[dict]:
+        await ready()
+        counts = await db.doc_counts()
+        out = []
+        for path in await db.repos():
+            name = R.ref_name(path)
+            out.append({"path": path, "name": name,
+                        "sections": counts.get(name, 0) if name else 0,
+                        "status": "indexed" if name and counts.get(name) else
+                                  "waiting for the collector" if name else
+                                  "missing: not under a repo folder, or not a git repo any more"})
+        return out
+
+    async def repo_add(what: str) -> dict:
+        await ready()
+        try:
+            path = R.resolve(what)
+        except R.NotFound as e:
+            return {"ok": False, "error": str(e)}
+        added = await db.add_repo(path)
+        state["sync_requested"] = time.time()
+        return {"ok": True, "path": path, "name": R.ref_name(path),
+                "result": "added; the collector indexes it within a minute" if added else "already indexed"}
+
+    async def repo_remove(what: str) -> dict:
+        await ready()
+        listed = await db.repos()
+        try:
+            path = R.resolve(what)
+        except R.NotFound as e:
+            # A listed repo that was moved or deleted can still be removed by its path.
+            path = what.rstrip("/") if what.rstrip("/") in listed else None
+            if path is None:
+                return {"ok": False, "error": str(e)}
+        if path not in listed:
+            return {"ok": False, "error": f"{path} isn't indexed"}
+        await db.remove_repo(path)
+        keep = [n for n in (R.ref_name(p) for p in await db.repos()) if n]
+        deleted = await db.drop_docs_except(keep)
+        return {"ok": True, "path": path, "result": f"removed; {deleted} stored parts deleted"}
+
+    @mcp.custom_route("/repos", methods=["GET"])
+    async def repos_http(_: Request) -> JSONResponse:
+        """Indexed repos, the folders repos can be indexed from, and repos found there."""
+        return JSONResponse({"indexed": await repo_list(), "roots": R.roots(), "found": R.found()})
+
+    @mcp.custom_route("/repos/add", methods=["POST"])
+    async def repos_add_http(request: Request) -> JSONResponse:
+        """Body: {"path": "<path or folder name>"}, or {"all": true} for every repo found."""
+        body = await request.json()
+        if body.get("all"):
+            return JSONResponse([await repo_add(p) for p in R.found()])
+        return JSONResponse(await repo_add(str(body.get("path", ""))))
+
+    @mcp.custom_route("/repos/remove", methods=["POST"])
+    async def repos_remove_http(request: Request) -> JSONResponse:
+        """Body: {"path": "<path or folder name>"}. Deletes the repo's sections too."""
+        return JSONResponse(await repo_remove(str((await request.json()).get("path", ""))))
+
+    @mcp.custom_route("/repos/cleanup", methods=["POST"])
+    async def repos_cleanup_http(_: Request) -> JSONResponse:
+        """Deletes doc sections of every repo that isn't in the list."""
+        await ready()
+        keep = [n for n in (R.ref_name(p) for p in await db.repos()) if n]
+        return JSONResponse({"deleted": await db.drop_docs_except(keep)})
+
+    @mcp.custom_route("/repos/check", methods=["GET"])
+    async def repos_check_http(request: Request) -> JSONResponse:
+        """Open (no token), for the session-start hook: is the repo at ?path= indexed?
+        Says only whether it's indexable and indexed."""
+        await ready()
+        try:
+            path = R.resolve(request.query_params.get("path", ""))
+        except R.NotFound:
+            return JSONResponse({"repo": None, "indexed": False})
+        return JSONResponse({"repo": path, "indexed": path in await db.repos()})
+
+    @mcp.tool
+    async def list_repos() -> dict:
+        """List the repos whose docs are indexed, and the git repos that could be.
+
+        Returns indexed (path, name, sections, status), roots (the folders
+        repos can be indexed from) and found (every repo in those folders).
+        """
+        return {"indexed": await repo_list(), "roots": list(R.roots().values()), "found": R.found()}
+
+    @mcp.tool
+    async def index_repo(repo: str) -> dict:
+        """Start indexing a repo's docs (Markdown and docs/*.html at its last commit).
+
+        Ask the user first; don't index repos on your own initiative.
+
+        Args:
+            repo: a path inside the repo (the current working directory
+                works) or the repo's folder name. It must be inside one of
+                the folders chosen at install; if it isn't, tell the user to
+                rerun ./install in the hippocampus folder and add its parent.
+        """
+        return await repo_add(repo)
+
+    @mcp.tool
+    async def unindex_repo(repo: str) -> dict:
+        """Stop indexing a repo and delete its stored sections. Ask the user first.
+
+        Args:
+            repo: the repo's path or folder name, as list_repos shows it.
+        """
+        return await repo_remove(repo)
+
     async def run_search(query: str, source: str | None, started_in: str | None,
                          since: str | None, until: str | None, limit: int) -> list[dict]:
         await ready()
         limit = max(1, min(limit, 25))
-        try:
-            qvec = (await embedder.embed([query_prompt(query)]))[0]
-        except Exception as e:
-            _log.warning("query embedding failed, word search only: %s", e)
-            qvec = None
+        qvec = None
+        if not state["mismatch"]:   # a query vector from another build would rank nonsense
+            try:
+                qvec = (await embedder.embed([query_prompt(query)]))[0]
+            except Exception as e:
+                _log.warning("query embedding failed, word search only: %s", e)
         rows = await db.search(qvec, query, {"source": source, "started_in": started_in,
                                              "since": since, "until": until}, limit)
         out = [{

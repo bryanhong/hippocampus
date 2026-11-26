@@ -19,6 +19,8 @@ shared.
 * [Installing](#installing)
 * [What it changes on your computer](#what-it-changes-on-your-computer)
 * [Using it](#using-it)
+* [Choosing repos](#choosing-repos)
+* [Embeddings: Docker or the Ollama app](#embeddings-docker-or-the-ollama-app)
 * [Updating, going back, uninstalling](#updating-going-back-uninstalling)
 * [How it works](#how-it-works)
 * [Privacy and security](#privacy-and-security)
@@ -39,11 +41,17 @@ cd hippocampus
 
 It asks for:
 
-* **Which folders hold your repos.** For each folder you give: if it's a
-  git repo, it's indexed; otherwise each git repo directly inside it is.
-  Only Markdown files and `docs/*.html` are read, at each repo's last
-  commit. You can give none and index only conversations and memory.
+* **Which folders your repos live in**, such as `~/work`. Repos in them
+  (each folder that's a git repo, and each git repo directly inside one)
+  can be indexed; you choose which below. You can give none and index
+  only conversations and memory.
 * **A port** for the server, default 8765.
+* **Where embeddings come from**: Docker on the CPU, or, on a Mac with the
+  Ollama app running, the app on the GPU. With Docker, **how many CPU
+  cores** it may use (default half). See
+  [Embeddings](#embeddings-docker-or-the-ollama-app).
+* **Which repos to index**: none for now (the default), some by name, or
+  all. Add more any time; see [Choosing repos](#choosing-repos).
 
 It finds Claude's memory on its own: each project's memory folder,
 `~/.claude/memory`, and, if your `autoMemoryDirectory` setting points
@@ -51,19 +59,20 @@ anywhere else or `~/.claude/memory` is a symlink, that folder too. It
 lists them before going ahead. If you change `autoMemoryDirectory` later,
 rerun `./install`.
 
-Then it starts the Docker stack, downloads the embedding model (about
+It starts the Docker stack, downloads the embedding model (about
 600 MB), installs the Claude Code plugin, and checks every piece: the
-server, the token, that web pages are refused, the MCP connection, the
-model, the plugin, search, one collector run, and that every memory file
-is indexed. It ends with "All set" or exactly what failed.
+server, the token, that web pages are refused, the MCP connection,
+embeddings, the plugin, search, one collector run, and that every memory
+file is indexed. It ends with "All set" or exactly what failed.
 
 Start a new Claude Code session (or run `/reload-plugins` in an open one)
 and the tools are there.
 
-The first run sends every past conversation and repo. Exact-word search
-works right away; search by meaning fills in as embeddings finish, which
-on the CPU can take a while for a long history. `./install --check` reruns
-the checks.
+The first run stores every past conversation, newest first, within
+minutes: exact-word search covers them right away. Search by meaning fills
+in as embeddings finish, newest conversations first, then memory, then
+repo docs; `./embedder` shows how far along that is and how long is left.
+`./install --check` reruns the checks.
 
 ## What it changes on your computer
 
@@ -71,11 +80,13 @@ Everything `./install` adds, and `./uninstall` removes:
 
 | What | Where |
 |------|-------|
-| Four containers: `server`, `postgres`, `ollama`, `collector` | Docker, project `hippocampus`; they restart with Docker |
+| Four containers: `server`, `postgres`, `ollama` (only when embedding in Docker), `collector` | Docker, project `hippocampus`; they restart with Docker |
 | Images: `hippocampus:local` (built here), `pgvector/pgvector`, `ollama/ollama` | Docker |
 | Volumes: `pgdata` (the database), `archive` (whole transcripts), `state` (what the collector has sent), `models` (the embedding model) | Docker, named `hippocampus_*` |
-| `.env`: the token, the database password, the port, your time zone | This folder, mode 600; never committed |
-| `.repos`, `.memory`, `compose.override.yaml`: the repo folders you chose and memory folders outside `~/.claude` | This folder; never committed |
+| `.env`: the token, the database password, the port, your time zone, where embeddings come from, the CPU limit | This folder, mode 600; never committed |
+| `.repos`, `.roots.json`, `.memory`, `compose.override.yaml`: the folders repos live in, and memory folders outside `~/.claude` | This folder; never committed |
+| The list of indexed repos | The database |
+| The embedding model, if you chose the Ollama app | The app; `./uninstall` leaves it (`ollama rm embeddinggemma`) |
 | The plugin's address and where this folder is, for its hooks | `~/.config/hippocampus/config` |
 | The plugin `hippocampus` and its marketplace entry (this folder) | Claude Code, user scope; the token is kept in Claude Code's secure storage |
 
@@ -94,6 +105,9 @@ we decide about retries in the alpha service".
 |------|-------|---------|
 | `search` | `query`; optional `source` (`conversation`, `doc`, `memory`), `started_in` (part of a folder or repo name), `since`, `until` (`YYYY-MM-DD`), `limit` (default 10, at most 25) | Ranked results, each dated, with where it came from |
 | `exchanges` | `session_id` and `ref` from a search result; `before`, `after` | The conversation around that result |
+| `list_repos` | nothing | Indexed repos, and the repos that could be |
+| `index_repo` | a path inside the repo (Claude passes its working directory) or the repo's folder name | Starts indexing it within a minute |
+| `unindex_repo` | the repo's path or folder name | Stops indexing it and deletes its sections |
 
 From a terminal:
 
@@ -106,13 +120,62 @@ printf 'Authorization: Bearer %s\n' "$T" | curl -s -H @- localhost:8765/status |
 `/status` shows how much is stored, how much is waiting for embeddings,
 memory files per memory folder, and when the collector last finished a run.
 
+## Choosing repos
+
+Only repos you choose are indexed. Each one adds embedding work, so start
+with the ones you work in. Any time:
+
+* **Ask Claude**: "index this repo", "stop indexing the old-api repo",
+  "which repos are indexed?". When a session starts in a repo that isn't
+  indexed, Claude may offer once; it doesn't index anything without
+  asking.
+* **From a terminal**, in this folder:
+
+  ```sh
+  ./repos                      # indexed, and what could be
+  ./repos add ~/work/billing   # a path inside the repo, or its folder name
+  ./repos add --all
+  ./repos remove billing       # also deletes its stored sections
+  ```
+
+A repo has to be inside a folder you gave at install; Docker can't reach
+anything else. To add a folder, rerun `./install` and answer no to "Keep
+these settings?".
+
+## Embeddings: Docker or the Ollama app
+
+Embeddings are what make search by meaning work. Your stored data stays in
+the same place either way; only where the server sends embedding work
+changes.
+
+* **Docker** (the default): nothing else to install, but Docker on a Mac
+  can't use the GPU. Measured on an M4: about one 150-word passage a
+  second. Day to day that's a minute or two of work; the first pass over a
+  long history or many repos takes hours. It's limited to the cores you
+  chose, so the computer stays usable.
+* **The Ollama app** (Mac): uses the GPU, much faster. It has to be
+  running.
+
+A good pattern: the app for the first big pass, then back to Docker.
+
+```sh
+./embedder              # which, how many parts are waiting, minutes left
+./embedder app          # switch to the Ollama app (pulls the model into it if needed)
+./embedder docker 4     # back to Docker, on 4 cores
+```
+
+Embeddings are only comparable when they come from the same build of the
+model. Each stored embedding records the build that made it, and the
+server won't embed with, or search by meaning through, a different one;
+`./embedder` says so and how to fix it (pull the latest model into both).
+
 ## Updating, going back, uninstalling
 
 **Updating:** `git pull`, then `./install`. It keeps your settings (say
 yes to "Keep these settings?"), rebuilds, and updates the plugin.
 
-**Changing the repo folders or port:** `./install`, and answer no to
-"Keep these settings?".
+**Changing the repo folders, port, embedder or cores:** `./install`, and
+answer no to "Keep these settings?".
 
 **Going back to an earlier version:** save the database first, in case
 the older code doesn't understand something newer, then check out the
@@ -130,7 +193,7 @@ To restore a dump: `docker compose exec -T postgres pg_restore -U hippocampus -d
 **Uninstalling:** `./uninstall`. It removes everything in the table
 above. It asks whether to delete your stored data too; the default keeps
 it (the Docker volumes, plus `.env` and `.repos`, which a reinstall needs
-to open it). Deleting it offers a database dump first and needs you to
+to open it; the list of indexed repos is in the database). Deleting it offers a database dump first and needs you to
 type `delete`. It ends by checking nothing is left. Then delete this
 folder.
 
@@ -149,33 +212,29 @@ Code session ends (the plugin's session-end hook asks it to). Each run:
   `~/.claude/memory`, and in a memory folder outside `~/.claude` that
   install found (`MEMORY.md`, the index, is left out). A deleted memory
   file is removed from the index.
-* sends each repo whose last commit changed (and every repo once a day):
+* sends each indexed repo whose last commit changed (and each once a day):
   every Markdown file split by heading, every `docs/*.html` split by
   section, then deletes that repo's sections that no longer exist.
 
 **The server** redacts anything that looks like a credential (private
 keys, common token formats, `password=...`), splits long text into
-overlapping parts, stores them in Postgres, and embeds them with
-`embeddinggemma` through Ollama. Sending the same thing again is cheap:
-unchanged text is skipped without re-embedding. If Ollama is down, text is
-stored anyway and embedded later.
+overlapping parts and stores them in Postgres, then answers. A background
+job embeds what's waiting with `embeddinggemma` through Ollama:
+conversations first, then memory, then repo docs, newest first. Sending
+the same thing again is cheap: unchanged text is skipped without
+re-embedding. If Ollama is down, text is stored anyway and embedded later.
 
 **Search** runs a vector search (by meaning) and a word search (each word
 weighted by how rare it is) and merges the two rankings, so a result that
 ranks well on either comes back. One result per item, at most 25.
 
-**Embeddings run on the CPU.** Docker on a Mac can't use the GPU, and the
-model is small (about 300 million parameters), so day to day it isn't
-noticeable. Only the first pass over a long history takes time. To use an
-Ollama you already run instead, set `OLLAMA_URL` in `.env` (from a
-container, the Mac itself is `http://host.docker.internal:11434`) and
-rerun `./install`.
 
 ## Privacy and security
 
 * The server listens only on `127.0.0.1`: nothing else on the network can
   reach it.
-* Every request except `/health` and `/sync` needs the token, which
+* Every request except `/health`, `/sync` and `/repos/check` (whether
+  one given repo is indexed, for the session-start hook) needs the token, which
   `./install` generates and hands to the plugin. You never type or see it.
 * Requests from web pages are refused (any `Origin` header, or a `Host`
   that isn't `localhost`), so a malicious page in your browser can't read
@@ -202,10 +261,11 @@ Run `./install --check` first.
 |---------|-------|
 | A session says "hippocampus isn't answering" | Docker isn't running. Start it; the containers come back on their own |
 | The search tool isn't in Claude Code | The plugin loads at session start: start a new session or run `/reload-plugins`. `claude plugin list` should show `hippocampus` |
-| Results have a note saying embeddings are unavailable | Ollama isn't up or the model isn't pulled: `docker compose logs ollama`, then rerun `./install` |
+| The computer is slow, fans running | The first embedding pass. `./embedder` shows minutes left; `./embedder docker 2` uses fewer cores, `./embedder app` uses the GPU. Fewer indexed repos means less work: `./repos remove` |
+| Results have a note saying embeddings are unavailable | Run `./embedder`: Ollama isn't up, the model isn't pulled, or the builds don't match, and it says which |
 | A recent conversation isn't found | The collector runs every 5 minutes: `docker compose logs collector` shows each run |
 | A memory folder isn't indexed | It's outside `~/.claude` and was added or moved after install: rerun `./install`, which finds it and checks it |
-| A repo isn't indexed | It has to be a git repo with at least one commit, in a folder you gave or directly inside one. Uncommitted changes aren't indexed |
+| A repo isn't indexed | `./repos` shows the list. It has to be a git repo with at least one commit, inside a folder you gave at install. Uncommitted changes aren't indexed |
 | `./install` says the port is in use | Pick another; rerunning keeps everything else |
 
 Logs: `docker compose logs -f collector` (what was sent), `docker compose
@@ -215,10 +275,13 @@ logs server` (requests, refusals, embedding errors).
 
 | Path | What it is |
 |------|------------|
-| `install`, `uninstall` | The only commands you need |
+| `install`, `uninstall` | Set up, update, remove |
+| `repos`, `embedder` | Which repos are indexed; where embeddings come from |
+| `lib/common.sh` | Shared by those four |
 | `compose.yaml`, `Dockerfile` | The four containers; images pinned by digest |
 | `src/hippocampus/server.py` | HTTP routes for the collector, MCP tools for Claude Code |
-| `src/hippocampus/collector.py` | Reads `~/.claude` and the repos, sends what changed |
+| `src/hippocampus/collector.py` | Reads `~/.claude` and the indexed repos, sends what changed |
+| `src/hippocampus/repos.py` | Which repos can be indexed, and finding one from a path or name |
 | `src/hippocampus/docs.py` | Splits Markdown and HTML into sections |
 | `src/hippocampus/db.py` | Postgres schema, storing, search |
 | `src/hippocampus/text.py` | Redaction and splitting long text |

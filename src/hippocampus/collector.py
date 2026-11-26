@@ -33,10 +33,10 @@ import urllib.request
 from pathlib import Path
 
 from hippocampus import docs
+from hippocampus import repos as R
 
 SERVER = os.environ.get("SERVER_URL", "http://server:8000").rstrip("/")
 CLAUDE = Path(os.environ.get("CLAUDE_DIR", "/claude"))
-REPOS = Path(os.environ.get("REPOS_DIR", "/repos"))
 # Memory folders outside ~/.claude, which install mounts here by name: an
 # autoMemoryDirectory set elsewhere, or where ~/.claude/memory links to.
 MEMORY = Path(os.environ.get("MEMORY_DIR", "/memory"))
@@ -188,13 +188,11 @@ def sources() -> list[tuple[str, Path, bool]]:
         out.append(("memory/claude", CLAUDE / "memory", True))
     if MEMORY.is_dir():
         out.extend((f"memory/{d.name}", d, True) for d in sorted(MEMORY.iterdir()) if d.is_dir())
-    if REPOS.is_dir():
-        for top in sorted(REPOS.iterdir()):
-            if docs.is_git(top):
-                out.append((None, top, False))
-            elif top.is_dir():
-                out.extend((None, d, False) for d in sorted(top.iterdir())
-                           if not d.name.startswith(".") and docs.is_git(d))
+    # Only the repos in the list (Claude's index_repo, ./repos add).
+    for item in request("GET", "/repos")["indexed"]:
+        c = R.to_container(item["path"])
+        if c is not None and docs.is_git(str(c)):
+            out.append((None, c, False))
     return out
 
 
@@ -216,7 +214,11 @@ def index(name: str, files: dict, commit, at, memory: bool) -> str:
 def send_docs(state: dict, failures: list) -> list[str]:
     done = state.setdefault("docs", {})
     lines = []
-    for name, d, memory in sources():
+    current = sources()
+    # Forget repos taken off the list, so adding one back indexes it again.
+    for key in set(done) - {str(d) for _, d, _ in current}:
+        del done[key]
+    for name, d, memory in current:
         key = str(d)
         try:
             fp = docs.fingerprint(str(d))

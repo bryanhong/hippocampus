@@ -1,6 +1,7 @@
 # hippocampus: everything runs here, on this computer. ./install writes .env
-# (the token, the database password, the port) and compose.override.yaml
-# (the repo folders to index), then starts this.
+# (the token, the database password, the port, where embeddings come from)
+# and compose.override.yaml (the folders repos and memory are read from),
+# then starts this.
 name: hippocampus
 
 services:
@@ -20,9 +21,13 @@ services:
     restart: unless-stopped
 
   ollama:
-    # Embeddings, on the CPU: Docker on a Mac can't use the GPU, and the
-    # model is small. ./install pulls the model into the models volume.
+    # Embeddings on the CPU (Docker on a Mac can't use the GPU), limited to
+    # OLLAMA_CPUS cores so the computer stays usable. Only runs with the
+    # docker-embeddings profile (COMPOSE_PROFILES in .env); ./embedder app
+    # points the server at the Ollama app instead and stops this.
     image: ollama/ollama:0.32.14@sha256:9d30908e41144b1f1da89b9d8e33c07e4aeb43ff41a8660241b1686e2cc330ad
+    profiles: ["docker-embeddings"]
+    cpus: ${OLLAMA_CPUS:-2}
     volumes:
       - models:/root/.ollama
     restart: unless-stopped
@@ -36,6 +41,7 @@ services:
       TOKEN: ${TOKEN:?run ./install}
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
       EMBED_MODEL: ${EMBED_MODEL:-embeddinggemma}
+      HOST_HOME: ${HOST_HOME:-}
       TZ: ${TZ:-UTC}
     # Only this computer can reach it.
     ports:
@@ -63,7 +69,8 @@ services:
     volumes:
       - ${CLAUDE_DIR:?run ./install}:/claude:ro
       - state:/state
-      # compose.override.yaml adds each repo folder at /repos/<name>.
+      # compose.override.yaml adds each repo folder at /repos/<name>, outside
+      # memory folders at /memory/<name>, and /config/roots.json.
     depends_on:
       server:
         condition: service_healthy

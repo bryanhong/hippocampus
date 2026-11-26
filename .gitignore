@@ -5,3 +5,4 @@ __pycache__/
 *.dump
 .repos
 .memory
+.roots.json

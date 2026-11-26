@@ -11,23 +11,12 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"
-ENVF="$DIR/.env"
+source "$DIR/lib/common.sh"
 OVERRIDE="$DIR/compose.override.yaml"
 PLUGIN=hippocampus@hippocampus
-PROJECT=hippocampus
+PROJECT="${COMPOSE_PROJECT_NAME:-hippocampus}"
 DATA_VOLUMES=(pgdata archive state)
-
-step() { printf '\n== %s\n' "$*"; }
-did() { printf '   done: %s\n' "$*"; }
 skip() { printf '   (none) %s\n' "$*"; }
-die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
-ask() { local a; read -r -p "$1" a </dev/tty; printf '%s' "$a"; }
-yes_no() {
-  local a; a="$(ask "$1 [$([[ $2 == y ]] && echo Y/n || echo y/N)] ")"
-  a="${a:-$2}"; [[ "$a" == [yY]* ]]
-}
-compose() { docker compose --project-directory "$DIR" "$@"; }
 
 docker_ok=n
 command -v docker >/dev/null && docker info >/dev/null 2>&1 && docker_ok=y
@@ -38,7 +27,8 @@ cat <<EOF
 This removes hippocampus from this computer:
   * the Claude Code plugin and its marketplace entry
   * the Docker containers, the hippocampus image, the postgres and ollama
-    images, and the downloaded embedding model
+    images, and the embedding model in Docker (a copy in the Ollama app
+    stays; remove it with: ollama rm embeddinggemma)
   * $CONF and compose.override.yaml
 EOF
 [[ $docker_ok == y ]] || printf '\n   Docker isn'\''t running, so the containers and data can'\''t be removed now.\n   Start Docker and rerun to remove them too.\n'
@@ -96,7 +86,7 @@ fi
 
 step "Files"
 rm -rf "$CONF" && did "removed $CONF"
-rm -f "$OVERRIDE" "$OVERRIDE.new" "$DIR/.memory" && did "removed compose.override.yaml and .memory"
+rm -f "$OVERRIDE" "$OVERRIDE.new" "$DIR/.memory" "$DIR/.roots.json" && did "removed compose.override.yaml, .memory and .roots.json"
 if [[ $purge == y ]]; then
   rm -f "$ENVF" "$DIR/.repos" && did "removed .env and the list of repo folders"
 elif [[ -f "$ENVF" ]]; then

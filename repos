@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Which repos hippocampus indexes. Claude can do the same with its
+# index_repo, unindex_repo and list_repos tools ("index this repo").
+#
+#   ./repos                  list indexed repos, and repos that could be
+#   ./repos add PATH|NAME    start indexing a repo (a path inside it, or its folder name)
+#   ./repos add --all        every repo in the repo folders
+#   ./repos remove PATH|NAME stop indexing it and delete its sections
+#
+# Repos must be inside the folders chosen at install; ./install adds folders.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$DIR/lib/common.sh"
+[[ -f "$ENVF" ]] || die "hippocampus isn't installed here. Run ./install."
+[[ "$(code "http://localhost:$(setting PORT)/health")" == 200 ]] || die "the server isn't answering. Is Docker running?"
+
+quote() { python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"; }
+show() { json "('   ' + d['result'] + ': ' + d['path']) if d.get('ok') else ('   ' + d.get('error', 'failed'))"; }
+
+case "${1:-list}" in
+  list)
+    api GET /repos | json "'\n'.join(
+      ['Indexed (%d):' % len(d['indexed'])] +
+      ['  %-50s %5d sections  %s' % (r['path'], r['sections'], '' if r['status'] == 'indexed' else r['status']) for r in d['indexed']] +
+      ['', 'Not indexed, in ' + ', '.join(d['roots'].values()) + ':'] +
+      ['  ' + p for p in d['found'] if p not in {r['path'] for r in d['indexed']}])"
+    ;;
+  add)
+    [[ -n "${2:-}" ]] || die "usage: ./repos add PATH|NAME|--all"
+    if [[ "$2" == --all ]]; then
+      api POST /repos/add '{"all": true}' | json "'\n'.join('   ' + (r['result'] + ': ' + r['path'] if r.get('ok') else r.get('error','')) for r in d)"
+    else
+      p="$2"; [[ "$p" == . || "$p" == ./* || "$p" == ../* ]] && p="$(cd "$p" && pwd)"
+      api POST /repos/add "{\"path\": $(quote "$p")}" | show
+    fi
+    ;;
+  remove)
+    [[ -n "${2:-}" ]] || die "usage: ./repos remove PATH|NAME"
+    p="$2"; [[ "$p" == . || "$p" == ./* || "$p" == ../* ]] && p="$(cd "$p" && pwd)"
+    api POST /repos/remove "{\"path\": $(quote "$p")}" | show
+    ;;
+  *) die "usage: ./repos [list | add PATH|NAME|--all | remove PATH|NAME]" ;;
+esac

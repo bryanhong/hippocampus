@@ -41,6 +41,11 @@ CREATE INDEX IF NOT EXISTS chunks_tsv ON chunks USING gin (tsv);
 CREATE INDEX IF NOT EXISTS chunks_session ON chunks (session_id, at);
 CREATE INDEX IF NOT EXISTS chunks_missing ON chunks (id) WHERE embedding IS NULL;
 -- When the collector last finished a run with no failures.
+-- Repos to index, by their path on the computer.
+CREATE TABLE IF NOT EXISTS repos (
+  path      text PRIMARY KEY,
+  added_at  timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS senders (
   name     text PRIMARY KEY,
   last_ok  timestamptz NOT NULL
@@ -243,6 +248,43 @@ class DB:
         async with self.pool.connection() as conn:
             cur = await conn.execute("SELECT name, last_ok FROM senders")
             return {name: at for name, at in await cur.fetchall()}
+
+    async def repos(self) -> list[str]:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("SELECT path FROM repos ORDER BY path")
+            return [r[0] for r in await cur.fetchall()]
+
+    async def add_repo(self, path: str) -> bool:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("INSERT INTO repos (path) VALUES (%s) ON CONFLICT DO NOTHING", (path,))
+            return cur.rowcount == 1
+
+    async def remove_repo(self, path: str) -> bool:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("DELETE FROM repos WHERE path = %s", (path,))
+            return cur.rowcount == 1
+
+    async def doc_counts(self) -> dict:
+        """Doc sections per repo name (the part of the ref before ':')."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT split_part(ref, ':', 1), count(DISTINCT ref) FROM chunks WHERE source = 'doc' GROUP BY 1")
+            return {name: n for name, n in await cur.fetchall()}
+
+    async def drop_docs_except(self, keep_names: list[str]) -> int:
+        """Deletes the doc sections of every repo not named in keep_names."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "DELETE FROM chunks WHERE source = 'doc' AND NOT (split_part(ref, ':', 1) = ANY(%s))",
+                (keep_names,))
+            return cur.rowcount
+
+    async def stored_models(self) -> dict:
+        """Embedded parts per model build ("name@digest")."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT model, count(*) FROM chunks WHERE embedding IS NOT NULL GROUP BY model")
+            return {m: n for m, n in await cur.fetchall()}
 
     async def memory_folders(self) -> dict:
         """Memory files stored per memory folder (started_in is the folder's name)."""

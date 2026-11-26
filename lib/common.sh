@@ -1,0 +1,135 @@
+# Shared by install, uninstall, repos and embedder. Sourced, not run.
+# Expects DIR (the hippocampus folder) to be set.
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"
+ENVF="$DIR/.env"
+MODEL=embeddinggemma
+# The Ollama app, as seen from this computer and from a container. Settable
+# for testing against another Ollama.
+APP_URL="${HIPPOCAMPUS_APP_URL:-http://localhost:11434}"
+APP_URL_FROM_DOCKER="${HIPPOCAMPUS_APP_URL_FROM_DOCKER:-http://host.docker.internal:11434}"
+DOCKER_OLLAMA_URL=http://ollama:11434
+
+step() { printf '\n== %s\n' "$*"; }
+ok() { printf '   ok: %s\n' "$*"; }
+did() { printf '   done: %s\n' "$*"; }
+die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
+# Prompts read the terminal even if stdin is a pipe.
+ask() { local a; read -r -p "$1" a </dev/tty; printf '%s' "$a"; }
+yes_no() {   # yes_no "question" default(y|n)
+  local a; a="$(ask "$1 [$([[ $2 == y ]] && echo Y/n || echo y/N)] ")"
+  a="${a:-$2}"; [[ "$a" == [yY]* ]]
+}
+# Always with the ollama profile, so stop/down/exec reach the ollama
+# container whichever embedder is in use.
+compose() { docker compose --project-directory "$DIR" --profile docker-embeddings "$@"; }
+
+setting() {   # a value from .env, empty if unset
+  [[ -f "$ENVF" ]] || return 0
+  { grep -E "^$1=" "$ENVF" || true; } | tail -1 | cut -d= -f2- | sed 's/^"//; s/"$//'
+}
+set_setting() {   # set_setting KEY VALUE: replace or add one line in .env
+  ( umask 077
+    { grep -vE "^$1=" "$ENVF" 2>/dev/null || true; printf '%s=%s\n' "$1" "$2"; } >"$ENVF.new"
+    mv "$ENVF.new" "$ENVF" )
+}
+
+code() {   # code URL [curl args...]: HTTP status, 000 if unreachable
+  curl -s -o /dev/null -w '%{http_code}' -m 10 "$@" || true
+}
+api() {   # api METHOD PATH [JSON]: call the server with the token (kept off the command line)
+  local port token; port="$(setting PORT)"; token="$(setting TOKEN)"
+  if [[ -n "${3:-}" ]]; then
+    printf 'Authorization: Bearer %s\n' "$token" | curl -s -m 600 -H @- -X "$1" \
+      -H 'Content-Type: application/json' -d "$3" "http://localhost:$port$2"
+  else
+    printf 'Authorization: Bearer %s\n' "$token" | curl -s -m 60 -H @- -X "$1" "http://localhost:$port$2"
+  fi
+}
+json() {   # json EXPR: evaluate a Python expression on JSON from stdin as d
+  python3 -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+    r = eval(sys.argv[1])
+    print("" if r is None else r)
+except Exception:
+    pass' "$1"
+}
+
+app_running() { [[ "$(code "$APP_URL/api/version")" == 200 ]]; }
+app_build() {   # the model's build (first 12 of the digest) in the Ollama app, empty if not pulled
+  curl -s -m 5 "$APP_URL/api/tags" | json "next((m['digest'].split(':')[-1][:12] for m in d['models'] if m['name'].split(':')[0] == '$MODEL'), None)"
+}
+app_pull() {
+  printf '   Pulling %s into the Ollama app (about 600 MB)...\n' "$MODEL"
+  curl -s -m 3600 -X POST "$APP_URL/api/pull" -d "{\"model\":\"$MODEL\",\"stream\":false}" | grep -q success \
+    || die "the Ollama app couldn't pull $MODEL"
+}
+docker_has_model() { compose exec -T ollama ollama list 2>/dev/null | grep -q "^$MODEL"; }
+docker_pull() {
+  printf '   Pulling %s into the ollama container (about 600 MB)...\n' "$MODEL"
+  mkdir -p "$CONF"
+  compose exec -T ollama ollama pull "$MODEL" >"$CONF/last-pull.log" 2>&1 \
+    || die "pulling $MODEL failed (output: $CONF/last-pull.log)"
+}
+default_cores() {   # half the cores Docker has, at least 1
+  local n; n="$(docker info --format '{{.NCPU}}' 2>/dev/null || echo 2)"
+  echo $(( n > 1 ? n / 2 : 1 ))
+}
+wait_health() {
+  local port i; port="$(setting PORT)"
+  for i in $(seq 1 60); do [[ "$(code "http://localhost:$port/health")" == 200 ]] && return 0; sleep 2; done
+  return 1
+}
+embed_status() {   # one line on embeddings, from /status
+  api GET /status | json "(lambda e: ('MISMATCH: ' + e['mismatch']) if e.get('mismatch') else
+    ('embedder not reachable at ' + e['url']) if not e['reachable'] else
+    ('model not pulled at ' + e['url']) if not e['build'] else
+    (f\"{e['waiting']} parts waiting, about {e['minutes_left']} minutes at {e['per_second']} a second\" if e['waiting'] and e['per_second'] else
+     f\"{e['waiting']} parts waiting\" if e['waiting'] else 'everything embedded') + f\" ({e['build']} at {e['url']})\")(d['embeddings'])"
+}
+
+# Claude's memory folders the collector can't see through ~/.claude:
+# autoMemoryDirectory (user settings) when it's anywhere else, and the
+# folder ~/.claude/memory links to when it's a symlink (links don't resolve
+# inside a container). Prints "name<TAB>path" per folder to mount at
+# /memory/<name>; problems go to stderr.
+outside_memory() {
+  python3 - "$HOME" <<'PY'
+import glob, json, os, re, sys
+home = sys.argv[1]
+claude = os.path.join(home, ".claude")
+real = os.path.realpath
+out, covered = [], set()
+m = os.path.join(claude, "memory")
+if os.path.islink(m):
+    if os.path.isdir(m):
+        out.append(("claude", real(m)))
+    else:
+        print(f"~/.claude/memory links to {os.readlink(m)}, which doesn't exist", file=sys.stderr)
+elif os.path.isdir(m):
+    covered.add(real(m))
+covered.update(real(d) for d in glob.glob(os.path.join(claude, "projects", "*", "memory"))
+               if os.path.isdir(d) and not os.path.islink(d))
+try:
+    v = json.load(open(os.path.join(claude, "settings.json"))).get("autoMemoryDirectory")
+except (OSError, ValueError):
+    v = None
+if v:
+    p = real(os.path.join(home, v[2:]) if v.startswith("~/") else os.path.expanduser(v))
+    if not os.path.isdir(p):
+        print(f"autoMemoryDirectory is {v}, which doesn't exist yet; rerun ./install after Claude "
+              "has written memory there", file=sys.stderr)
+    elif p not in covered and p not in [x for _, x in out]:
+        name = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(p)) or "memory"
+        base, i = name, 2
+        while name in [n for n, _ in out]:
+            name, i = f"{base}-{i}", i + 1
+        out.append((name, p))
+for name, path in out:
+    if '"' in path or "\\" in path:
+        print(f"skipping memory folder {path}: paths with \" or \\ aren't supported", file=sys.stderr)
+    else:
+        print(f"{name}\t{path}")
+PY
+}

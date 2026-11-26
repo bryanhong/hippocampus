@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Where embeddings come from. Stored data stays where it is either way;
+# only the server's embedding address changes.
+#
+#   ./embedder                 show which, and how far along embedding is
+#   ./embedder app             the Ollama app on this Mac: the GPU, much faster
+#   ./embedder docker [CORES]  the ollama container: the CPU, limited to CORES
+#
+# A good pattern: the app for the first big pass over your history, then
+# back to docker, so nothing besides Docker has to stay running.
+#
+# Both must run the same build of the model: embeddings from two builds
+# can't be compared. The server checks, and won't embed or search by
+# meaning with a different build; this says how to fix it.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$DIR/lib/common.sh"
+[[ -f "$ENVF" ]] || die "hippocampus isn't installed here. Run ./install."
+docker info >/dev/null 2>&1 || die "Docker isn't running."
+
+restart_server() {
+  compose up -d server >/dev/null 2>&1 || die "the server didn't restart"
+  wait_health || die "the server didn't come back; see docker compose logs server"
+}
+report() {
+  local line; line="$(embed_status)"
+  printf '   %s\n' "$line"
+  if [[ "$line" == MISMATCH* ]]; then
+    cat <<EOF
+
+   The two Ollamas have different builds of $MODEL. Pull the latest into
+   both, then rerun this:
+     ollama pull $MODEL                                     (the app)
+     docker compose --project-directory "$DIR" --profile docker-embeddings exec ollama ollama pull $MODEL
+EOF
+    return 1
+  fi
+}
+
+case "${1:-status}" in
+  status)
+    printf 'Embeddings: %s\n' "$(setting EMBEDDER || true)"
+    report || true
+    ;;
+  app)
+    [[ "$(uname)" == Darwin ]] || die "the Ollama app is for macOS. On Linux, point OLLAMA_URL in .env at an Ollama with a GPU and rerun ./install."
+    app_running || die "the Ollama app isn't running at $APP_URL. Install it from https://ollama.com, start it, and rerun."
+    [[ -n "$(app_build)" ]] || app_pull
+    set_setting EMBEDDER app
+    set_setting OLLAMA_URL "$APP_URL_FROM_DOCKER"
+    set_setting COMPOSE_PROFILES ""
+    restart_server
+    compose stop ollama >/dev/null 2>&1 || true
+    did "embeddings now come from the Ollama app; the ollama container is stopped"
+    report
+    ;;
+  docker)
+    cores="${2:-$(setting OLLAMA_CPUS)}"; cores="${cores:-$(default_cores)}"
+    [[ "$cores" =~ ^[0-9]+$ && "$cores" -ge 1 ]] || die "CORES must be a whole number, 1 or more"
+    set_setting EMBEDDER docker
+    set_setting OLLAMA_URL "$DOCKER_OLLAMA_URL"
+    set_setting COMPOSE_PROFILES docker-embeddings
+    set_setting OLLAMA_CPUS "$cores"
+    compose up -d ollama >/dev/null 2>&1 || die "the ollama container didn't start"
+    docker_has_model || docker_pull
+    restart_server
+    did "embeddings now come from the ollama container, on $cores cores"
+    report
+    ;;
+  *) die "usage: ./embedder [status | app | docker [CORES]]" ;;
+esac
