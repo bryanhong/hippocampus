@@ -164,15 +164,29 @@ A good pattern: the app for the first big pass, then back to Docker.
 ./embedder docker 4     # back to Docker, on 4 cores
 ```
 
-Embeddings are only comparable when they come from the same build of the
-model. Each stored embedding records the build that made it, and the
-server won't embed with, or search by meaning through, a different one;
-`./embedder` says so and how to fix it (pull the latest model into both).
+**The model is pinned.** Embeddings are only comparable when they come
+from the same build of the model: a different build places text
+differently, and comparing across builds ranks results close to at random,
+without any error. So this repo pins `embeddinggemma:300m` to one build
+(its digest, in `lib/common.sh`), every pull into Docker or the app is
+checked against it, and the server only embeds with that build. The app
+and Docker run the same build, so switching between them changes nothing
+stored.
+
+**Moving the pin re-embeds on its own.** When an update moves the pin (a
+deliberate commit), `./install` pulls the new build, and the server clears
+the embeddings made with the old one and makes them again in the
+background, newest conversations first. Exact-word search covers
+everything meanwhile, and search by meaning covers what's been redone. If
+Ollama's tag has moved past the pinned build, it can't be downloaded any
+more; installs that already have it keep working, and a new install stops
+and says so until the pin is updated.
 
 ## Updating, going back, uninstalling
 
 **Updating:** `git pull`, then `./install`. It keeps your settings (say
-yes to "Keep these settings?"), rebuilds, and updates the plugin.
+yes to "Keep these settings?"), rebuilds, and updates the plugin. If the
+update moved the model pin, everything is re-embedded in the background.
 
 **Changing the repo folders, port, embedder or cores:** `./install`, and
 answer no to "Keep these settings?".
@@ -262,7 +276,7 @@ Run `./install --check` first.
 | A session says "hippocampus isn't answering" | Docker isn't running. Start it; the containers come back on their own |
 | The search tool isn't in Claude Code | The plugin loads at session start: start a new session or run `/reload-plugins`. `claude plugin list` should show `hippocampus` |
 | The computer is slow, fans running | The first embedding pass. `./embedder` shows minutes left; `./embedder docker 2` uses fewer cores, `./embedder app` uses the GPU. Fewer indexed repos means less work: `./repos remove` |
-| Results have a note saying embeddings are unavailable | Run `./embedder`: Ollama isn't up, the model isn't pulled, or the builds don't match, and it says which |
+| Results have a note saying embeddings are unavailable | Run `./embedder`: Ollama isn't up, the model isn't pulled, or it has a build other than the pinned one, and it says which. For the last, pull it again: `ollama pull embeddinggemma:300m` (the app) or rerun `./install` (Docker) |
 | A recent conversation isn't found | The collector runs every 5 minutes: `docker compose logs collector` shows each run |
 | A memory folder isn't indexed | It's outside `~/.claude` and was added or moved after install: rerun `./install`, which finds it and checks it |
 | A repo isn't indexed | `./repos` shows the list. It has to be a git repo with at least one commit, inside a folder you gave at install. Uncommitted changes aren't indexed |

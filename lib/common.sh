@@ -3,7 +3,12 @@
 
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"
 ENVF="$DIR/.env"
-MODEL=embeddinggemma
+# The embedding model, pinned: a version tag, and the build (digest) that
+# tag pointed to when it was pinned. Every pull is checked against the
+# build; embeddings from different builds can't be compared. Changing the
+# pin is a deliberate commit, and the server then re-embeds everything.
+MODEL=embeddinggemma:300m
+MODEL_BUILD=85462619ee721b466c5927d109d4cb765861907d5417b9109caebc4e614679f1
 # The Ollama app, as seen from this computer and from a container. Settable
 # for testing against another Ollama.
 APP_URL="${HIPPOCAMPUS_APP_URL:-http://localhost:11434}"
@@ -57,20 +62,37 @@ except Exception:
 }
 
 app_running() { [[ "$(code "$APP_URL/api/version")" == 200 ]]; }
-app_build() {   # the model's build (first 12 of the digest) in the Ollama app, empty if not pulled
-  curl -s -m 5 "$APP_URL/api/tags" | json "next((m['digest'].split(':')[-1][:12] for m in d['models'] if m['name'].split(':')[0] == '$MODEL'), None)"
+pin_check() {   # pin_check WHERE BUILD: stop unless BUILD is the pinned one
+  [[ "$2" == "${MODEL_BUILD:0:${#2}}" && -n "$2" ]] && return 0
+  die "$1 has a different build of $MODEL (${2:0:12}) than this version of hippocampus pins (${MODEL_BUILD:0:12}).
+   If you pulled it yourself, pull it again: ollama pull $MODEL
+   If the tag has moved upstream, the pinned build can't be downloaded any
+   more: update hippocampus (git pull) for a newer pin, or ask whoever
+   maintains it to move the pin. Moving it re-embeds everything once."
+}
+app_build() {   # the model's full digest in the Ollama app, empty if not pulled
+  curl -s -m 5 "$APP_URL/api/tags" | json "next((m['digest'].split(':')[-1] for m in d['models'] if m['name'] == '$MODEL'), None)"
 }
 app_pull() {
   printf '   Pulling %s into the Ollama app (about 600 MB)...\n' "$MODEL"
   curl -s -m 3600 -X POST "$APP_URL/api/pull" -d "{\"model\":\"$MODEL\",\"stream\":false}" | grep -q success \
     || die "the Ollama app couldn't pull $MODEL"
 }
-docker_has_model() { compose exec -T ollama ollama list 2>/dev/null | grep -q "^$MODEL"; }
-docker_pull() {
-  printf '   Pulling %s into the ollama container (about 600 MB)...\n' "$MODEL"
-  mkdir -p "$CONF"
-  compose exec -T ollama ollama pull "$MODEL" >"$CONF/last-pull.log" 2>&1 \
-    || die "pulling $MODEL failed (output: $CONF/last-pull.log)"
+app_ready() {   # the app has the pinned build, pulling it if needed
+  [[ -n "$(app_build)" ]] || app_pull
+  pin_check "The Ollama app" "$(app_build)"
+}
+docker_build() {   # the model's build in the container (ollama list shows 12 characters), empty if not pulled
+  compose exec -T ollama ollama list 2>/dev/null | awk -v m="$MODEL" '$1 == m {print $2}'
+}
+docker_ready() {   # the container has the pinned build, pulling it if needed
+  if [[ -z "$(docker_build)" ]]; then
+    printf '   Pulling %s into the ollama container (about 600 MB)...\n' "$MODEL"
+    mkdir -p "$CONF"
+    compose exec -T ollama ollama pull "$MODEL" >"$CONF/last-pull.log" 2>&1 \
+      || die "pulling $MODEL failed (output: $CONF/last-pull.log)"
+  fi
+  pin_check "The ollama container" "$(docker_build)"
 }
 default_cores() {   # half the cores Docker has, at least 1
   local n; n="$(docker info --format '{{.NCPU}}' 2>/dev/null || echo 2)"
@@ -82,10 +104,8 @@ wait_health() {
   return 1
 }
 embed_status() {   # one line on embeddings, from /status
-  api GET /status | json "(lambda e: ('MISMATCH: ' + e['mismatch']) if e.get('mismatch') else
-    ('embedder not reachable at ' + e['url']) if not e['reachable'] else
-    ('model not pulled at ' + e['url']) if not e['build'] else
-    (f\"{e['waiting']} parts waiting, about {e['minutes_left']} minutes at {e['per_second']} a second\" if e['waiting'] and e['per_second'] else
+  api GET /status | json "(lambda e: ('PROBLEM: ' + e['problem']) if e.get('problem') else
+    (f\"{e['waiting']} parts waiting, about {e['minutes_left']} minute(s) left at {e['per_second']} a second\" if e['waiting'] and e['per_second'] else
      f\"{e['waiting']} parts waiting\" if e['waiting'] else 'everything embedded') + f\" ({e['build']} at {e['url']})\")(d['embeddings'])"
 }
 

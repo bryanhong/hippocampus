@@ -17,6 +17,7 @@ class Config:
     pg_conninfo: str
     ollama_url: str
     embed_model: str
+    embed_build: str | None
     archive_dir: str
     token: str | None
     allowed_hosts: frozenset
@@ -34,7 +35,10 @@ class Config:
         return cls(
             pg_conninfo=conninfo,
             ollama_url=e.get("OLLAMA_URL", "http://ollama:11434").rstrip("/"),
-            embed_model=e.get("EMBED_MODEL", "embeddinggemma"),
+            embed_model=e.get("EMBED_MODEL", "embeddinggemma:300m"),
+            # The pinned build (the model's digest). Embeddings from any other
+            # build can't be compared with these, so the server won't use one.
+            embed_build=(e.get("EMBED_MODEL_BUILD") or "").strip().removeprefix("sha256:") or None,
             archive_dir=e.get("ARCHIVE_DIR", "/archive"),
             token=(e.get("TOKEN") or "").strip() or None,
             allowed_hosts=frozenset(hosts),

@@ -41,9 +41,8 @@ checks() {
 
   local emb; emb="$(embed_status)"
   case "$emb" in
-    MISMATCH*) fail "embeddings: ${emb#MISMATCH: }" "Run ./embedder for how to fix it." ;;
-    "embedder not reachable"*|"model not pulled"*)
-      fail "embeddings: $emb" "$([[ "$(setting EMBEDDER)" == app ]] && echo "Start the Ollama app, or switch: ./embedder docker" || logs ollama)" ;;
+    PROBLEM*) fail "embeddings: ${emb#PROBLEM: }" \
+      "$([[ "$(setting EMBEDDER)" == app ]] && echo "Is the Ollama app running? Or switch: ./embedder docker" || echo "Rerun ./install; $(logs ollama)")" ;;
     *) local where="${emb##*(}"; pass "embeddings work: ${where%)}" ;;
   esac
 
@@ -90,7 +89,7 @@ checks() {
 
   case "$emb" in
     "everything embedded"*) ;;
-    MISMATCH*|"embedder not reachable"*|"model not pulled"*) ;;
+    PROBLEM*) ;;
     *) warn "${emb%% (*}" "Exact-word search already covers them; search by meaning fills in newest conversations first. ./embedder shows progress; ./embedder app uses the GPU if you have the Ollama app." ;;
   esac
   printf '\n   %d passed, %d failed\n' "$PASSED" "$FAILED"
@@ -223,6 +222,8 @@ else OURL="$DOCKER_OLLAMA_URL" PROFILES=docker-embeddings; fi
     printf 'TOKEN=%s\nPGPASSWORD=%s\nPORT=%s\nTZ=%s\n' "$TOKEN" "$PGPASSWORD" "$PORT" "$TZNAME"
     printf 'HOST_HOME="%s"\nCLAUDE_DIR="%s"\n' "$HOME" "$HOME/.claude"
     printf 'EMBEDDER=%s\nOLLAMA_URL=%s\nCOMPOSE_PROFILES=%s\nOLLAMA_CPUS=%s\n' "$EMBEDDER" "$OURL" "$PROFILES" "$CORES"
+    # The pin comes from lib/common.sh, so a git pull plus ./install moves it.
+    printf 'EMBED_MODEL=%s\nEMBED_MODEL_BUILD=%s\n' "$MODEL" "$MODEL_BUILD"
   } >"$ENVF.new"
   mv "$ENVF.new" "$ENVF"
   printf 'URL=http://localhost:%s\nDIR=%s\n' "$PORT" "$DIR" >"$CONF/config"
@@ -275,10 +276,10 @@ fi
 wait_health || die "the server didn't come up. See: $(logs server)"
 did "server at http://localhost:$PORT"
 if [[ "$EMBEDDER" == docker ]]; then
-  if docker_has_model; then ok "$MODEL is in the ollama container"; else docker_pull; did "pulled $MODEL"; fi
+  docker_ready; ok "$MODEL, the pinned build ${MODEL_BUILD:0:12}, is in the ollama container"
 else
   compose stop ollama >/dev/null 2>&1 || true
-  if [[ -n "$(app_build)" ]]; then ok "$MODEL is in the Ollama app"; else app_pull; did "pulled $MODEL into the Ollama app"; fi
+  app_ready; ok "$MODEL, the pinned build ${MODEL_BUILD:0:12}, is in the Ollama app"
 fi
 compose up -d collector >>"$CONF/last-up.log" 2>&1 || die "the collector didn't start (output: $CONF/last-up.log)"
 did "collector started"

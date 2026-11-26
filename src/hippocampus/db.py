@@ -279,6 +279,18 @@ class DB:
                 (keep_names,))
             return cur.rowcount
 
+    async def relabel_model(self, old: str, new: str) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE chunks SET model = %s WHERE model = %s AND embedding IS NOT NULL", (new, old))
+
+    async def clear_other_builds(self, build: str) -> int:
+        """Drops embeddings made with any build but this one, so they're made again."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE chunks SET embedding = NULL, model = NULL WHERE embedding IS NOT NULL AND model IS DISTINCT FROM %s",
+                (build,))
+            return cur.rowcount
+
     async def stored_models(self) -> dict:
         """Embedded parts per model build ("name@digest")."""
         async with self.pool.connection() as conn:

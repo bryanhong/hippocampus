@@ -40,7 +40,8 @@ services:
       PGPASSWORD: ${PGPASSWORD}
       TOKEN: ${TOKEN:?run ./install}
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
-      EMBED_MODEL: ${EMBED_MODEL:-embeddinggemma}
+      EMBED_MODEL: ${EMBED_MODEL:-embeddinggemma:300m}
+      EMBED_MODEL_BUILD: ${EMBED_MODEL_BUILD:-}
       HOST_HOME: ${HOST_HOME:-}
       TZ: ${TZ:-UTC}
     # Only this computer can reach it.

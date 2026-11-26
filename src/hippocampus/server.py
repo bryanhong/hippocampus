@@ -1,5 +1,6 @@
 """HTTP routes for the collector, MCP tools for Claude Code."""
 import asyncio
+import math
 import logging
 import os
 import re
@@ -31,10 +32,10 @@ def build_server(cfg: Config) -> FastMCP:
     db = DB(cfg.pg_conninfo)
     embedder = Embedder(cfg.ollama_url, cfg.embed_model)
     zone = local_zone()
-    # mismatch: set when the embedder runs a different model build than the
-    # stored embeddings were made with; vectors from two builds can't be
-    # compared, so embedding and vector search pause until it's fixed.
-    state = {"ready": False, "sync_requested": 0.0, "rate": None, "mismatch": None}
+    # problem: why embeddings can't be made right now (the embedder is down,
+    # lacks the model, or has a build other than the pinned one). Vector
+    # search pauses with it; word search carries on.
+    state = {"ready": False, "sync_requested": 0.0, "rate": None, "problem": None}
     open_lock = asyncio.Lock()
     wake = asyncio.Event()
 
@@ -52,28 +53,47 @@ def build_server(cfg: Config) -> FastMCP:
                 state["ready"] = True
                 asyncio.get_running_loop().create_task(fill_forever())
 
+    base = cfg.embed_model.split(":")[0]
+
     async def model_digest() -> str | None:
-        """The embedding model's build (first 12 of its digest) at the embedder, or None."""
+        """The full digest of the embedding model at the embedder, or None if it isn't there."""
         tags = (await embedder.client.get(f"{cfg.ollama_url}/api/tags", timeout=5)).json()
         for m in tags.get("models", []):
-            if m.get("name", "").split(":")[0] == cfg.embed_model and m.get("digest"):
-                return m["digest"].split(":")[-1][:12]
+            if m.get("name") == cfg.embed_model and m.get("digest"):
+                return m["digest"].split(":")[-1]
         return None
 
     async def build_check() -> str | None:
-        """This embedder's model build, if it matches what's stored; else
-        sets state["mismatch"] and returns None."""
-        digest = await model_digest()
-        if digest is None:
-            raise RuntimeError(f"{cfg.embed_model} isn't available at {cfg.ollama_url}")
-        this = f"{cfg.embed_model}@{digest}"
-        stored = {m for m in await db.stored_models() if m and "@" in m}
-        if stored and this not in stored:
-            state["mismatch"] = (f"the embedder at {cfg.ollama_url} has {this}, but stored embeddings "
-                                 f"were made with {', '.join(sorted(stored))}")
+        """The build to embed with ("embeddinggemma@<first 12 of the digest>"),
+        or None with state["problem"] saying why there isn't one.
+
+        Passages embedded with any other build are cleared here, so the
+        background job embeds them again with this one: vectors from two
+        builds can't be compared, and the query is always embedded with
+        this build. Word search covers them meanwhile.
+        """
+        try:
+            digest = await model_digest()
+        except Exception as e:
+            state["problem"] = f"the embedder at {cfg.ollama_url} isn't answering ({e.__class__.__name__})"
             return None
-        state["mismatch"] = None
-        return this
+        if digest is None:
+            state["problem"] = f"{cfg.embed_model} isn't pulled at {cfg.ollama_url}"
+            return None
+        if cfg.embed_build and digest != cfg.embed_build:
+            state["problem"] = (f"the embedder at {cfg.ollama_url} has a different build of {cfg.embed_model} "
+                                f"({digest[:12]}) than the pinned one ({cfg.embed_build[:12]})")
+            return None
+        state["problem"] = None
+        build = f"{base}@{digest[:12]}"
+        # Versions before pinning stored the bare name, from the same pull of
+        # the same model; count them as this build rather than redo them.
+        await db.relabel_model(base, build)
+        cleared = await db.clear_other_builds(build)
+        if cleared:
+            _log.info("re-embedding %d parts made with another build of %s", cleared, base)
+            wake.set()
+        return build
 
     async def fill_forever() -> None:
         """Embeds stored parts in the background, newest conversations first.
@@ -88,7 +108,7 @@ def build_server(cfg: Config) -> FastMCP:
             try:
                 build = await build_check()
                 if build is None:
-                    _log.warning("not embedding: %s", state["mismatch"])
+                    _log.warning("not embedding: %s", state["problem"])
                 while build and (rows := await db.missing_embeddings(EMBED_BATCH)):
                     t0 = time.monotonic()
                     vecs = await embedder.embed([doc_prompt(r["title"], r["text"]) for r in rows])
@@ -131,6 +151,10 @@ def build_server(cfg: Config) -> FastMCP:
     async def status(_: Request) -> JSONResponse:
         """What's stored, and when the collector last finished a clean run."""
         await ready()
+        # First, since it can clear embeddings from another build.
+        embedder_info = {"url": cfg.ollama_url, "model": cfg.embed_model,
+                         "pinned": cfg.embed_build[:12] if cfg.embed_build else None,
+                         "build": await build_check()}
         s = await db.stats()
         for v in s.values():
             v["newest"] = when(v.get("newest"))
@@ -139,15 +163,9 @@ def build_server(cfg: Config) -> FastMCP:
                 for name, t in sorted((await db.senders()).items())}
         waiting = sum(v["unembedded"] for v in s.values())
         rate = state["rate"]
-        embedder_info = {"url": cfg.ollama_url, "model": cfg.embed_model, "reachable": False, "build": None}
-        try:
-            embedder_info["build"] = await build_check()
-            embedder_info["reachable"] = True
-        except Exception:
-            pass
-        embedder_info.update(mismatch=state["mismatch"], stored_builds=await db.stored_models(),
+        embedder_info.update(problem=state["problem"], stored_builds=await db.stored_models(),
                              waiting=waiting, per_second=round(rate, 2) if rate else None,
-                             minutes_left=round(waiting / rate / 60) if rate and waiting else 0)
+                             minutes_left=math.ceil(waiting / rate / 60) if rate and waiting else 0)
         return JSONResponse({"stored": s, "memory_folders": await db.memory_folders(),
                              "repos": len(await db.repos()), "embeddings": embedder_info, "collector": runs})
 
@@ -339,7 +357,7 @@ def build_server(cfg: Config) -> FastMCP:
         await ready()
         limit = max(1, min(limit, 25))
         qvec = None
-        if not state["mismatch"]:   # a query vector from another build would rank nonsense
+        if not state["problem"]:   # a query vector from another build would rank nonsense
             try:
                 qvec = (await embedder.embed([query_prompt(query)]))[0]
             except Exception as e:
