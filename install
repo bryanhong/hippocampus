@@ -137,8 +137,22 @@ except Exception: pass' 2>/dev/null || true)"
 import json, sys
 try: print(sum(v["items"] for v in json.load(sys.stdin)["stored"].values()))
 except Exception: print(0)' 2>/dev/null || echo 0)"
-    warn "the collector hasn't finished a run yet ($stored items stored so far)" \
-      "The first run sends every past conversation and repo; on the CPU that can take a while. Check again later with ./install --check; its progress: docker compose --project-directory \"$DIR\" logs -f collector"
+    warn "the collector hasn't finished its first run yet ($stored items stored so far)" \
+      "It's reading every past conversation (newest first) and repo. Check again with ./install --check; progress: docker compose --project-directory \"$DIR\" logs -f collector"
+  fi
+  # Embeddings run in the background after text is stored.
+  local waiting
+  waiting="$(with_token "$url/status" | /usr/bin/env python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)["stored"]
+    print(sum(v["unembedded"] for v in s.values()), sum(v["parts"] for v in s.values()))
+except Exception: print("0 0")' 2>/dev/null || echo "0 0")"
+  if [[ "${waiting%% *}" == 0 ]]; then
+    pass "everything stored is embedded (search by meaning covers it all)"
+  else
+    warn "${waiting%% *} of ${waiting##* } stored parts still waiting for embeddings" \
+      "Exact-word search already covers them; search by meaning fills in newest conversations first. Progress: docker compose --project-directory \"$DIR\" logs -f server"
   fi
   # Every memory file in ~/.claude/memory and the mounted folders is indexed.
   local status; status="$(with_token "$url/status")"

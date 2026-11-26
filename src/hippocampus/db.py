@@ -125,10 +125,15 @@ class DB:
             return cur.rowcount
 
     async def missing_embeddings(self, limit: int) -> list[dict]:
+        """Parts waiting for an embedding: conversations, then memory, then
+        repo docs, newest first within each."""
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             await cur.execute(
-                "SELECT id, title, text FROM chunks WHERE embedding IS NULL ORDER BY id LIMIT %s",
+                """SELECT id, title, text FROM chunks WHERE embedding IS NULL
+                   ORDER BY CASE source WHEN 'conversation' THEN 0 WHEN 'memory' THEN 1 ELSE 2 END,
+                            at DESC NULLS LAST, id
+                   LIMIT %s""",
                 (limit,),
             )
             return await cur.fetchall()

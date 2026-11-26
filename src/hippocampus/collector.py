@@ -144,7 +144,9 @@ def send_transcripts(state: dict, failures: list) -> str:
     seen = state.setdefault("transcripts", {})
     now = time.time()
     files = items = written = archived = 0
-    for path in sorted((CLAUDE / "projects").glob("*/*.jsonl")):
+    # Newest first, so recent work is searchable soonest on a first run.
+    paths = sorted((CLAUDE / "projects").glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in paths:
         if path.stem.startswith("agent-"):
             continue
         st = path.stat()

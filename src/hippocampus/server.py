@@ -21,7 +21,8 @@ SENDER = re.compile(r"^[a-z0-9-]{1,40}$")
 SESSION_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 MAX_ARCHIVE = 512 * 1024 * 1024
-EMBED_BATCH = 32
+# Small batches, so a search's own query embedding never waits long behind them.
+EMBED_BATCH = 8
 RESULT_CHARS = 1500
 
 
@@ -30,8 +31,8 @@ def build_server(cfg: Config) -> FastMCP:
     embedder = Embedder(cfg.ollama_url, cfg.embed_model)
     zone = local_zone()
     state = {"ready": False, "sync_requested": 0.0}
-    fill_lock = asyncio.Lock()
     open_lock = asyncio.Lock()
+    wake = asyncio.Event()
 
     def when(t: datetime | None) -> str | None:
         return t.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z") if t else None
@@ -47,26 +48,33 @@ def build_server(cfg: Config) -> FastMCP:
                 state["ready"] = True
                 asyncio.get_running_loop().create_task(fill_forever())
 
-    async def fill_missing() -> int:
-        """Embeds every part that has no embedding yet. Returns how many."""
-        done = 0
-        async with fill_lock:
-            while rows := await db.missing_embeddings(EMBED_BATCH):
-                vecs = await embedder.embed([doc_prompt(r["title"], r["text"]) for r in rows])
-                await db.set_embeddings([(r["id"], v) for r, v in zip(rows, vecs)], cfg.embed_model)
-                done += len(rows)
-        return done
-
     async def fill_forever() -> None:
-        # Catches anything stored while Ollama was down or still pulling the model.
+        """Embeds stored parts in the background, newest conversations first.
+
+        Ingest only stores text and wakes this, so a first run over a long
+        history is searchable by exact words within minutes, and by meaning
+        as this catches up. It also catches anything stored while Ollama
+        was down or still pulling the model.
+        """
         while True:
+            done, started = 0, time.monotonic()
             try:
-                n = await fill_missing()
-                if n:
-                    _log.info("embedded %d parts in the background", n)
+                while rows := await db.missing_embeddings(EMBED_BATCH):
+                    vecs = await embedder.embed([doc_prompt(r["title"], r["text"]) for r in rows])
+                    await db.set_embeddings([(r["id"], v) for r, v in zip(rows, vecs)], cfg.embed_model)
+                    done += len(rows)
+                    if done % 500 < EMBED_BATCH:
+                        _log.info("embedded %d parts so far (%.1f a second)",
+                                  done, done / (time.monotonic() - started))
             except Exception as e:  # keep the loop alive; word search still works
-                _log.warning("background embedding failed: %s", e)
-            await asyncio.sleep(120)
+                _log.warning("background embedding failed, retrying in 2 minutes: %s", e)
+            if done:
+                _log.info("embedded %d parts in %.0f seconds", done, time.monotonic() - started)
+            wake.clear()
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=120)
+            except asyncio.TimeoutError:
+                pass
 
     mcp = FastMCP("hippocampus")
 
@@ -111,6 +119,7 @@ def build_server(cfg: Config) -> FastMCP:
     async def ingest(request: Request) -> JSONResponse:
         """Body: {"items": [{source, ref, text, title?, version?, session_id?, started_in?, at?}]}.
 
+        Stores the text and returns; embeddings follow in the background.
         Safe to repeat: an item whose text hasn't changed is skipped without
         re-embedding.
         """
@@ -132,15 +141,9 @@ def build_server(cfg: Config) -> FastMCP:
                 written += 1
             else:
                 unchanged += 1
-        embedded, embed_error = 0, None
         if written:
-            try:
-                embedded = await fill_missing()
-            except Exception as e:
-                embed_error = str(e)
-                _log.warning("embedding after ingest failed, the background loop will retry: %s", e)
-        return JSONResponse({"written": written, "unchanged": unchanged,
-                             "embedded": embedded, "embed_error": embed_error})
+            wake.set()   # embedded in the background
+        return JSONResponse({"written": written, "unchanged": unchanged})
 
     @mcp.custom_route("/prune", methods=["POST"])
     async def prune(request: Request) -> JSONResponse:
