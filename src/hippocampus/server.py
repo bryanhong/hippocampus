@@ -27,6 +27,30 @@ MAX_ARCHIVE = 512 * 1024 * 1024
 EMBED_BATCH = 8
 RESULT_CHARS = 1500
 
+# Claude Code puts these in every session where the server is connected:
+# they're what tells Claude when to search without being asked.
+INSTRUCTIONS = """\
+hippocampus is this user's long-term memory for Claude Code, kept on their
+own computer: every past Claude Code conversation (their messages and
+Claude's replies), Claude's memory files in full, and the docs of the repos
+they chose to index.
+
+Search it (the search tool) on your own, without being asked, whenever
+earlier work might matter:
+- the user refers to something from before: "like last time", "the bug we
+  fixed", "what did we decide", "do you remember"
+- before asking the user why something is the way it is, or whether
+  something was tried before
+- when they ask what you know or remember about a project, person or topic;
+  the memory index in your context shows only titles, this has the full text
+- when starting work in a project, to find past decisions and open threads
+
+Then read around a conversation result with the exchanges tool. Results are
+dated; a newer file or the code itself wins over an older conversation. Say
+where an answer came from. list_repos, index_repo and unindex_repo manage
+which repos are indexed; ask before changing that list.
+"""
+
 
 def build_server(cfg: Config) -> FastMCP:
     db = DB(cfg.pg_conninfo)
@@ -130,7 +154,7 @@ def build_server(cfg: Config) -> FastMCP:
             except asyncio.TimeoutError:
                 pass
 
-    mcp = FastMCP("hippocampus")
+    mcp = FastMCP("hippocampus", instructions=INSTRUCTIONS)
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> JSONResponse:

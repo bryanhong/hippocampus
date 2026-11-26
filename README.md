@@ -97,8 +97,10 @@ read-only.
 
 ## Using it
 
-Claude uses the tools on its own when it helps (the plugin's skill tells
-it when), or ask: "search my history for the Postgres upgrade", "what did
+Claude uses the tools on its own when earlier work might matter: the
+server's instructions, which Claude Code puts in every session, say when
+(you refer to something from before, it's about to ask you why something
+is the way it is, you ask what it remembers). Or ask: "search my history for the Postgres upgrade", "what did
 we decide about retries in the alpha service".
 
 | Tool | Takes | Returns |
@@ -274,6 +276,7 @@ Run `./install --check` first.
 | Symptom | Cause |
 |---------|-------|
 | A session says "hippocampus isn't answering" | Docker isn't running. Start it; the containers come back on their own |
+| Claude only searches when told to | The server's instructions aren't reaching it: `./install --check` tests for them; rerun `./install` to rebuild the server. `/mcp` in Claude should show `hippocampus` connected |
 | The search tool isn't in Claude Code | The plugin loads at session start: start a new session or run `/reload-plugins`. `claude plugin list` should show `hippocampus` |
 | The computer is slow, fans running | The first embedding pass. `./embedder` shows minutes left; `./embedder docker 2` uses fewer cores, `./embedder app` uses the GPU. Fewer indexed repos means less work: `./repos remove` |
 | Results have a note saying embeddings are unavailable | Run `./embedder`: Ollama isn't up, the model isn't pulled, or it has a build other than the pinned one, and it says which. For the last, pull it again: `ollama pull embeddinggemma:300m` (the app) or rerun `./install` (Docker) |

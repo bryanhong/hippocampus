@@ -38,6 +38,15 @@ checks() {
       -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
       -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install-check","version":"1"}}}')"
   [[ "$c" == 200 ]] && pass "MCP answers with the token" || fail "MCP handshake got HTTP $c"
+  # The server's instructions are what tell Claude when to search unprompted.
+  if printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -m 10 -H @- -X POST "$url/mcp" \
+      -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"install-check","version":"1"}}}' \
+      | grep -q '"instructions":"hippocampus is'; then
+    pass "MCP tells Claude when to search (server instructions)"
+  else
+    fail "MCP sends no instructions, so Claude won't search unless asked" "Rerun ./install to rebuild the server."
+  fi
 
   local emb; emb="$(embed_status)"
   case "$emb" in
