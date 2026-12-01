@@ -1,6 +1,6 @@
 # hippocampus
 
-<img src="docs/mascot.svg" align="left" width="200" hspace="16" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
+<img src="docs/mascot.svg" align="left" width="250" hspace="16" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
 
 *Long-term memory for Claude Code, kept on your own computer.*
 
@@ -9,8 +9,9 @@ and the docs of the repos you choose, and gives every Claude Code session
 two tools to search them: by meaning ("how did we handle retries for the
 billing API") and by exact words (an error message, a ticket number).
 
-Claude Code deletes conversations after 30 days by default; hippocampus
-also keeps a compressed copy of each whole transcript, so they aren't lost.
+Claude Code deletes conversations after 30 days by default. hippocampus
+keeps a compressed copy of every transcript indefinitely, so it never
+forgets.
 
 Nothing leaves the computer. Each person runs their own copy; nothing is
 shared.
