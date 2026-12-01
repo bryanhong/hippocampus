@@ -1,5 +1,7 @@
 # hippocampus
 
+<p align="center"><img src="docs/mascot.svg" width="220" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database"></p>
+
 A searchable memory for Claude Code that runs entirely on your own
 computer. It keeps every Claude Code conversation, Claude's memory files
 and the docs of the repos you choose, and gives every Claude Code session
