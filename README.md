@@ -1,6 +1,6 @@
-<img src="docs/mascot.svg" align="right" width="200" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
-
 # hippocampus
+
+<img src="docs/mascot.svg" align="left" width="200" hspace="16" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
 
 *Long-term memory for Claude Code, kept on your own computer.*
 
