@@ -18,7 +18,7 @@ shared.
 
 <br clear="left">
 
-![One computer: Claude Code loads the hippocampus plugin (MCP tools, a skill, a session-start check, a session-end nudge). Docker runs the server on 127.0.0.1, postgres, ollama for embeddings, and a collector that reads ~/.claude and the chosen repo folders read-only and sends them to the server.](docs/overview.svg)
+![One computer, three tiers. Claude Code loads the hippocampus plugin (MCP tools, server instructions, a session-start check, a session-end nudge) and talks to the server over MCP. Docker runs the collector, the server on 127.0.0.1 and ollama (or the Ollama app); the server stores text and embeddings in postgres and whole transcripts in the archive volume. The collector reads your files read-only: ~/.claude, memory folders outside it, and the repo folders you chose.](docs/overview.svg)
 
 ## Contents
 

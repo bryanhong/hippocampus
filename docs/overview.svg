@@ -1,81 +1,93 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 652" role="img" aria-labelledby="t d">
   <title id="t">hippocampus on one computer</title>
-  <desc id="d">Everything runs on one computer. Claude Code loads the hippocampus plugin: the MCP tools search and exchanges, a skill, a session-start check that the server is up, and a session-end nudge. Docker runs four containers: the server, listening only on 127.0.0.1; postgres with pgvector; ollama with the embeddinggemma model on the CPU; and the collector, which reads ~/.claude and the chosen repo folders through read-only mounts and sends conversations, memory and repo docs to the server every five minutes or when nudged. The server stores text and embeddings in postgres and whole transcripts, compressed, in the archive volume.</desc>
+  <desc id="d">Everything runs on one computer, in three tiers. At the top, Claude Code loads the hippocampus plugin: MCP tools to search, read exchanges and manage indexed repos, server instructions saying when to search, a session-start check that the server is up (and an offer to index the current repo), and a session-end nudge. It talks to the server over MCP. In the middle, Docker runs the collector, the server and ollama. The collector sends conversations, memory and repo docs to the server, newest first, every five minutes or when nudged. The server listens only on 127.0.0.1, splits, redacts, stores and searches, and embeds in the background using ollama (embeddinggemma, pinned; on the CPU in a container, or the Ollama app on the Mac's GPU). It stores text and embeddings in postgres with pgvector and whole compressed transcripts in the archive volume. At the bottom, your files: ~/.claude, memory folders outside it, and the repo folders you chose, mounted read-only into the collector.</desc>
   <style>
-    :root { --bg:#FFFFFF; --ink:#151D27; --ink-2:#4C5866; --line-2:#BCC5CF; --group:#F7F9FB;
-      --ok:#1D6B4C; --ok-bg:#E2EFE9; --warn:#8A6614; --warn-bg:#F4EEDC; }
-    @media (prefers-color-scheme: dark) { :root { --bg:#151C25; --ink:#E5EAF1; --ink-2:#97A4B3; --line-2:#3A4655; --group:#18202A;
-      --ok:#57BB90; --ok-bg:#16261F; --warn:#D7AE55; --warn-bg:#262117; } }
+    :root { --bg:#FFFFFF; --ink:#191A35; --ink-2:#55537A; --group:#F6F5FC; --group-line:#C8C4E4;
+      --pod:#ECE9F8; --pod-line:#59469D; --store:#F8E7EE; --store-line:#85264F;
+      --file:#FFF6D9; --file-line:#9A7400; --arrow:#7776A6; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#121126; --ink:#ECEAF8; --ink-2:#AAA5CF; --group:#18172F; --group-line:#443A76;
+      --pod:#25214A; --pod-line:#AD83E5; --store:#2E1A2A; --store-line:#D3729A;
+      --file:#2A2514; --file-line:#FFD34F; --arrow:#8582B2; } }
     .bg { fill:var(--bg); }
     text { font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif; fill:var(--ink); }
-    .t { font-size:13px; font-weight:600; } .s { font-size:11px; fill:var(--ink-2); } .l { font-size:11px; fill:var(--ink-2); }
+    .t { font-size:13px; font-weight:600; } .s { font-size:11px; fill:var(--ink-2); } .l { font-size:11px; fill:var(--ink-2); font-style:italic; }
     .g { font-size:12px; font-weight:600; fill:var(--ink-2); letter-spacing:.04em; }
     .m { font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace; }
-    .group { fill:var(--group); stroke:var(--line-2); stroke-width:1; stroke-dasharray:4 3; }
-    .inner { fill:var(--bg); stroke:var(--line-2); stroke-width:1; stroke-dasharray:4 3; }
-    .pod { fill:var(--ok-bg); stroke:var(--ok); stroke-width:1.2; }
-    .store { fill:var(--warn-bg); stroke:var(--warn); stroke-width:1.2; }
-    .arrow { fill:none; stroke:var(--ink-2); stroke-width:1.4; } .head { fill:var(--ink-2); }
+    .outer { fill:none; stroke:var(--group-line); stroke-width:1; stroke-dasharray:4 3; }
+    .group { fill:var(--group); stroke:var(--group-line); stroke-width:1; stroke-dasharray:4 3; }
+    .pod { fill:var(--pod); stroke:var(--pod-line); stroke-width:1.4; }
+    .store { fill:var(--store); stroke:var(--store-line); stroke-width:1.4; }
+    .file { fill:var(--file); stroke:var(--file-line); stroke-width:1.4; }
+    .arrow { fill:none; stroke:var(--arrow); stroke-width:1.6; } .head { fill:var(--arrow); }
   </style>
   <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0,0 L10,5 L0,10 z"/></marker></defs>
-  <rect class="bg" width="960" height="400" rx="6"/>
-  <rect class="group" x="12" y="12" width="936" height="376" rx="8"/>
-  <text class="g" x="28" y="34">ONE COMPUTER: NOTHING LEAVES IT</text>
+  <rect class="bg" width="680" height="652" rx="8"/>
+  <rect class="outer" x="12" y="12" width="656" height="628" rx="10"/>
+  <text class="g" x="28" y="36">ONE COMPUTER: NOTHING LEAVES IT</text>
 
-  <rect class="inner" x="28" y="48" width="272" height="166" rx="8"/>
-  <text class="g" x="42" y="70">CLAUDE CODE</text>
-  <rect class="pod" x="42" y="82" width="244" height="118" rx="5"/>
-  <text class="t" x="164" y="104" text-anchor="middle">hippocampus plugin</text>
-  <text class="s" x="164" y="124" text-anchor="middle">MCP tools: search, exchanges</text>
-  <text class="s" x="164" y="141" text-anchor="middle">a skill on when to search</text>
-  <text class="s" x="164" y="158" text-anchor="middle">session start: is the server up?</text>
-  <text class="s" x="164" y="175" text-anchor="middle">session end: nudge the collector</text>
-  <text class="s" x="164" y="192" text-anchor="middle">token in Claude Code's storage</text>
+  <!-- Claude Code -->
+  <rect class="group" x="28" y="50" width="624" height="158" rx="8"/>
+  <text class="g" x="42" y="72">CLAUDE CODE</text>
+  <rect class="pod" x="160" y="84" width="360" height="110" rx="6"/>
+  <text class="t" x="340" y="106" text-anchor="middle">hippocampus plugin</text>
+  <text class="s" x="340" y="125" text-anchor="middle">MCP tools: search, exchanges, list / index / unindex repos</text>
+  <text class="s" x="340" y="141" text-anchor="middle">server instructions: when to search, unprompted</text>
+  <text class="s" x="340" y="157" text-anchor="middle">session start: is the server up? index this repo?</text>
+  <text class="s" x="340" y="173" text-anchor="middle">session end: nudge the collector</text>
 
-  <rect class="store" x="28" y="246" width="272" height="52" rx="5"/>
-  <text class="t m" x="164" y="268" text-anchor="middle">~/.claude</text>
-  <text class="s" x="164" y="285" text-anchor="middle">conversations and memory</text>
-  <rect class="store" x="28" y="316" width="272" height="52" rx="5"/>
-  <text class="t" x="164" y="338" text-anchor="middle">Repo folders</text>
-  <text class="s" x="164" y="355" text-anchor="middle">the ones you chose at install</text>
+  <!-- Docker -->
+  <rect class="group" x="28" y="242" width="624" height="256" rx="8"/>
+  <text class="g" x="42" y="264">DOCKER (compose.yaml)</text>
 
-  <rect class="inner" x="340" y="48" width="596" height="320" rx="8"/>
-  <text class="g" x="354" y="70">DOCKER (compose.yaml)</text>
+  <rect class="pod" x="44" y="282" width="176" height="100" rx="6"/>
+  <text class="t m" x="132" y="306" text-anchor="middle">collector</text>
+  <text class="s" x="132" y="325" text-anchor="middle">conversations, memory,</text>
+  <text class="s" x="132" y="341" text-anchor="middle">repo docs, newest first</text>
+  <text class="s" x="132" y="357" text-anchor="middle">every 5 minutes,</text>
+  <text class="s" x="132" y="373" text-anchor="middle">or when nudged</text>
 
-  <rect class="pod" x="560" y="84" width="200" height="96" rx="5"/>
-  <text class="t m" x="660" y="108" text-anchor="middle">server</text>
-  <text class="s" x="660" y="126" text-anchor="middle">127.0.0.1 only, port 8765</text>
-  <text class="s" x="660" y="143" text-anchor="middle">split, redact, store, search</text>
-  <text class="s" x="660" y="160" text-anchor="middle">token; refuses web pages</text>
+  <rect class="pod" x="252" y="282" width="176" height="100" rx="6"/>
+  <text class="t m" x="340" y="306" text-anchor="middle">server</text>
+  <text class="s" x="340" y="325" text-anchor="middle">127.0.0.1 only, port 8765</text>
+  <text class="s" x="340" y="341" text-anchor="middle">split, redact, store, search</text>
+  <text class="s" x="340" y="357" text-anchor="middle">token; refuses web pages</text>
+  <text class="s" x="340" y="373" text-anchor="middle">embeds in the background</text>
 
-  <rect class="store" x="784" y="84" width="140" height="52" rx="5"/>
-  <text class="t m" x="854" y="106" text-anchor="middle">postgres</text>
-  <text class="s" x="854" y="123" text-anchor="middle">pgvector</text>
-  <rect class="store" x="784" y="150" width="140" height="52" rx="5"/>
-  <text class="t" x="854" y="172" text-anchor="middle">archive volume</text>
-  <text class="s" x="854" y="189" text-anchor="middle">transcripts, zstd</text>
+  <rect class="pod" x="460" y="282" width="176" height="100" rx="6"/>
+  <text class="t m" x="548" y="306" text-anchor="middle">ollama</text>
+  <text class="s" x="548" y="325" text-anchor="middle">embeddinggemma, pinned</text>
+  <text class="s" x="548" y="341" text-anchor="middle">CPU, core-limited</text>
+  <text class="s" x="548" y="357" text-anchor="middle">or the Ollama app</text>
+  <text class="s" x="548" y="373" text-anchor="middle">on the Mac's GPU</text>
 
-  <rect class="pod" x="372" y="246" width="220" height="80" rx="5"/>
-  <text class="t m" x="482" y="270" text-anchor="middle">collector</text>
-  <text class="s" x="482" y="288" text-anchor="middle">conversations, memory, repo docs</text>
-  <text class="s" x="482" y="305" text-anchor="middle">every 5 minutes, or when nudged</text>
+  <rect class="store" x="252" y="426" width="176" height="56" rx="6"/>
+  <text class="t m" x="340" y="449" text-anchor="middle">postgres</text>
+  <text class="s" x="340" y="467" text-anchor="middle">text and embeddings</text>
+  <rect class="store" x="460" y="426" width="176" height="56" rx="6"/>
+  <text class="t" x="548" y="449" text-anchor="middle">archive volume</text>
+  <text class="s" x="548" y="467" text-anchor="middle">whole transcripts, zstd</text>
 
-  <rect class="pod" x="740" y="276" width="184" height="64" rx="5"/>
-  <text class="t m" x="832" y="300" text-anchor="middle">ollama</text>
-  <text class="s" x="832" y="317" text-anchor="middle">embeddinggemma, CPU</text>
-  <text class="s" x="832" y="332" text-anchor="middle">volume models</text>
+  <!-- Your files -->
+  <rect class="group" x="28" y="532" width="624" height="96" rx="8"/>
+  <text class="g" x="42" y="554">YOUR FILES</text>
+  <rect class="file" x="44" y="564" width="176" height="52" rx="6"/>
+  <text class="t m" x="132" y="586" text-anchor="middle">~/.claude</text>
+  <text class="s" x="132" y="603" text-anchor="middle">conversations, memory</text>
+  <rect class="file" x="252" y="564" width="176" height="52" rx="6"/>
+  <text class="t" x="340" y="586" text-anchor="middle">memory folders</text>
+  <text class="s" x="340" y="603" text-anchor="middle">outside ~/.claude</text>
+  <rect class="file" x="460" y="564" width="176" height="52" rx="6"/>
+  <text class="t" x="548" y="586" text-anchor="middle">repo folders</text>
+  <text class="s" x="548" y="603" text-anchor="middle">the repos you chose</text>
 
-  <line class="arrow" x1="286" y1="112" x2="558" y2="112" marker-end="url(#a)"/>
-  <text class="l" x="400" y="105">MCP</text>
-  <line class="arrow" x1="286" y1="168" x2="558" y2="150" marker-end="url(#a)"/>
-  <text class="l" x="372" y="176">nudge</text>
-  <line class="arrow" x1="300" y1="272" x2="370" y2="280" marker-end="url(#a)"/>
-  <line class="arrow" x1="300" y1="342" x2="370" y2="306" marker-end="url(#a)"/>
-  <text class="l" x="306" y="238">read-only mounts</text>
-  <line class="arrow" x1="520" y1="246" x2="600" y2="182" marker-end="url(#a)"/>
-  <text class="l" x="574" y="232">ingest, archive, prune</text>
-  <line class="arrow" x1="760" y1="110" x2="782" y2="110" marker-end="url(#a)"/>
-  <line class="arrow" x1="760" y1="164" x2="782" y2="174" marker-end="url(#a)"/>
-  <line class="arrow" x1="700" y1="182" x2="790" y2="274" marker-end="url(#a)"/>
-  <text class="l" x="770" y="236">embeddings</text>
+  <!-- arrows -->
+  <line class="arrow" x1="340" y1="194" x2="340" y2="280" marker-end="url(#a)"/>
+  <text class="l" x="350" y="230">MCP, nudge</text>
+  <line class="arrow" x1="220" y1="332" x2="250" y2="332" marker-end="url(#a)"/>
+  <line class="arrow" x1="430" y1="332" x2="458" y2="332" marker-start="url(#a)" marker-end="url(#a)"/>
+  <line class="arrow" x1="340" y1="382" x2="340" y2="424" marker-end="url(#a)"/>
+  <line class="arrow" x1="390" y1="382" x2="500" y2="424" marker-end="url(#a)"/>
+  <line class="arrow" x1="132" y1="530" x2="132" y2="384" marker-end="url(#a)"/>
+  <text class="l" x="142" y="470">read-only</text>
+  <text class="l" x="142" y="484">mounts</text>
 </svg>
