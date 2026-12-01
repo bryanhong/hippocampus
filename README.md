@@ -1,9 +1,10 @@
+<img src="docs/mascot.svg" align="right" width="200" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
+
 # hippocampus
 
-<p align="center"><img src="docs/mascot.svg" width="220" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database"></p>
+*Long-term memory for Claude Code, kept on your own computer.*
 
-A searchable memory for Claude Code that runs entirely on your own
-computer. It keeps every Claude Code conversation, Claude's memory files
+hippocampus keeps every Claude Code conversation, Claude's memory files
 and the docs of the repos you choose, and gives every Claude Code session
 two tools to search them: by meaning ("how did we handle retries for the
 billing API") and by exact words (an error message, a ticket number).
