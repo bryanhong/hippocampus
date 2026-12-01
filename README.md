@@ -1,8 +1,8 @@
 # hippocampus
 
-<img src="docs/mascot.svg" align="left" width="250" hspace="16" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
+<img src="docs/mascot.svg" align="left" width="200" hspace="12" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
 
-*Long-term memory for Claude Code, kept on your own computer.*
+*Long-term memory plugin for Claude Code, kept on your own computer.*
 
 hippocampus keeps every Claude Code conversation, Claude's memory files
 and the docs of the repos you choose, and gives every Claude Code session
@@ -15,6 +15,8 @@ forgets.
 
 Nothing leaves the computer. Each person runs their own copy; nothing is
 shared.
+
+<br clear="left">
 
 ![One computer: Claude Code loads the hippocampus plugin (MCP tools, a skill, a session-start check, a session-end nudge). Docker runs the server on 127.0.0.1, postgres, ollama for embeddings, and a collector that reads ~/.claude and the chosen repo folders read-only and sends them to the server.](docs/overview.svg)
 
