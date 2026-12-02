@@ -199,23 +199,43 @@ Every case includes the session ID for `plan_use`.
 
 The open endpoints (`/health`, `/sync`, `/repos/check`) reveal almost
 nothing, which is why hooks can call them without the token. A plan is
-real content, so its endpoint needs the token. The hook will read `TOKEN`
-from the `.env` in the hippocampus folder (named by `DIR` in the plugin
-config, the same user's file, mode 600) and send it as a header on stdin
-to curl, never on a command line.
+real content, so its endpoint needs the token. The hook reads it from the
+plugin's own settings (see below), or failing that from the `.env` in the
+hippocampus folder (named by `DIR` in the plugin config, the same user's
+file, mode 600), and sends it as a header on stdin to curl, never on a
+command line.
 
-## To check before building
+## Checked before building
 
-* **How much text a hook can inject.** Claude Code limits how much hook
-  output goes into context. I need to find the current limit and what
-  happens above it, then have `plan_write` warn when a plan is getting
-  close.
-* **That the hook fires after a summary, with the same session ID.** The
-  docs say session-start runs with source `compact`; test it in a real
-  session. `/clear` probably starts a new ID, which would fall back to the
-  folder hint.
-* **Whether hooks can read the plugin's own settings** (the token is
-  already there). If they can, that's better than reading `.env`.
+Tested on Claude Code 2.1.326, 1 December 2026.
+
+* **A hook can inject 10,000 characters.** Claude Code caps a hook's
+  stdout (and each JSON context field) at 10,000 characters. Above that it
+  saves the output to a file and gives Claude only the path and the first
+  2,000 characters, without telling Claude to read the file. A test hook
+  printing 9,900 characters arrived whole; at 12,000, Claude got a file
+  path. So:
+  * The injected text (header, plan and status report) must stay under
+    10,000 characters, about 1,500 words.
+  * `plan_write` saves a plan of any length, but its reply warns once the
+    body passes about 8,000 characters, suggesting moving finished detail
+    out or splitting the project.
+  * When a plan is too long to inject, the hook prints, first, a line
+    telling Claude to call `plan_read` now, then the status report. Both
+    fit in the 2,000 characters Claude sees, so the full plan is one call
+    away.
+* **The hook runs after a summary, with the same session ID.** A test
+  session saw session-start with source `startup`, then `compact` after
+  `/compact`, then `resume` when resumed, all with one session ID. So a
+  session attached to a plan gets it back after a summary. `/clear` wasn't
+  tested (it can't run in non-interactive mode); it probably starts a new
+  ID, which falls back to the folder hint.
+* **Hooks can read the plugin's settings.** The hooks docs say a
+  shell-form plugin hook gets each setting as `CLAUDE_PLUGIN_OPTION_<KEY>`,
+  so the hook reads the token from `CLAUDE_PLUGIN_OPTION_TOKEN` and doesn't
+  need `.env`. Not yet confirmed for a setting marked sensitive, as the
+  token is; test that in the isolated install, and keep reading `.env` as
+  the fallback.
 
 ## Also changes
 
