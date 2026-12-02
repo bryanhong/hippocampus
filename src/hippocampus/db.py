@@ -84,6 +84,13 @@ CREATE TABLE IF NOT EXISTS plan_versions (
   body      text NOT NULL
 );
 CREATE INDEX IF NOT EXISTS plan_versions_plan ON plan_versions (plan_id, saved_at);
+-- Conversations the person asked to forget (./forget). Their exchanges
+-- and archived transcript are deleted, and ingest and archive skip them
+-- from then on, since the transcript may still be in ~/.claude/projects.
+CREATE TABLE IF NOT EXISTS forgotten (
+  session_id    text PRIMARY KEY,
+  forgotten_at  timestamptz NOT NULL DEFAULT now()
+);
 """
 
 PLAN_COLS = "id, name, title, body, status, created_at, updated_at, closed_at"
@@ -120,12 +127,14 @@ class DB:
             await c.execute(SCHEMA)
         await self.pool.open(wait=True)
 
-    async def replace_item(self, item: Item, parts: list[str], hashes: list[str]) -> bool:
+    async def replace_item(self, item: Item, parts: list[str], hashes: list[str]) -> bool | None:
         """Stores an item's parts, unless the same text is already there.
 
-        Returns True when rows were written (and need embeddings). Replacing
-        the whole item, rather than upserting parts, means an item that got
-        shorter doesn't keep stale tail parts.
+        Returns True when rows were written (and need embeddings), False
+        when the text was unchanged, and None when the item belongs to a
+        forgotten conversation. Replacing the whole item, rather than
+        upserting parts, means an item that got shorter doesn't keep stale
+        tail parts.
         """
         async with self.pool.connection() as conn:
             cur = await conn.execute(
@@ -135,6 +144,14 @@ class DB:
             if [r[0] for r in await cur.fetchall()] == hashes:
                 return False
             async with conn.transaction():
+                if item.session_id:
+                    # The same lock as forget(), so an exchange can't be
+                    # written just after its conversation is forgotten.
+                    await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (item.session_id,))
+                    cur = await conn.execute("SELECT 1 FROM forgotten WHERE session_id = %s",
+                                             (item.session_id,))
+                    if await cur.fetchone():
+                        return None
                 await conn.execute(
                     "DELETE FROM chunks WHERE source = %s AND ref = %s", (item.source, item.ref)
                 )
@@ -473,3 +490,31 @@ class DB:
                 await conn.execute("DELETE FROM chunks WHERE source = 'plan' AND starts_with(ref, %s)",
                                    (name + "#",))
                 return cur.rowcount
+
+    # ------------------------------------------------------------ forgetting
+
+    async def forget(self, session_id: str) -> int:
+        """Records the conversation as forgotten and deletes its exchanges.
+        Returns the number of exchanges deleted."""
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (session_id,))
+                await conn.execute("INSERT INTO forgotten (session_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                                   (session_id,))
+                cur = await conn.execute(
+                    "SELECT count(DISTINCT ref) FROM chunks WHERE source = 'conversation' AND session_id = %s",
+                    (session_id,))
+                n = (await cur.fetchone())[0]
+                await conn.execute("DELETE FROM chunks WHERE source = 'conversation' AND session_id = %s",
+                                   (session_id,))
+                return n
+
+    async def is_forgotten(self, session_id: str) -> bool:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("SELECT 1 FROM forgotten WHERE session_id = %s", (session_id,))
+            return await cur.fetchone() is not None
+
+    async def forgotten(self) -> list[tuple[str, datetime]]:
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("SELECT session_id, forgotten_at FROM forgotten ORDER BY forgotten_at")
+            return await cur.fetchall()

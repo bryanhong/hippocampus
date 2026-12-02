@@ -1,4 +1,4 @@
-# Shared by install, uninstall, repos and embedder. Sourced, not run.
+# Shared by install, uninstall, repos, embedder and forget. Sourced, not run.
 # Expects DIR (the hippocampus folder) to be set.
 
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"

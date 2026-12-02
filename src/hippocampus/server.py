@@ -227,7 +227,7 @@ def build_server(cfg: Config) -> FastMCP:
         """
         await ready()
         body = await request.json()
-        written = unchanged = 0
+        written = unchanged = forgotten = 0
         for raw in body.get("items", []):
             if raw.get("source") not in SOURCES or not raw.get("ref") or not raw.get("text"):
                 return JSONResponse({"error": f"bad item: {str(raw)[:200]}"}, status_code=400)
@@ -239,13 +239,16 @@ def build_server(cfg: Config) -> FastMCP:
                 at=datetime.fromisoformat(at.replace("Z", "+00:00")) if at else None,
             )
             parts = T.split(T.redact(item.text))
-            if await db.replace_item(item, parts, [T.digest(p) for p in parts]):
+            result = await db.replace_item(item, parts, [T.digest(p) for p in parts])
+            if result:
                 written += 1
+            elif result is None:
+                forgotten += 1
             else:
                 unchanged += 1
         if written:
             wake.set()   # embedded in the background
-        return JSONResponse({"written": written, "unchanged": unchanged})
+        return JSONResponse({"written": written, "unchanged": unchanged, "forgotten": forgotten})
 
     @mcp.custom_route("/prune", methods=["POST"])
     async def prune(request: Request) -> JSONResponse:
@@ -269,15 +272,52 @@ def build_server(cfg: Config) -> FastMCP:
         sid = request.path_params["session_id"]
         if not SESSION_ID.match(sid):
             return JSONResponse({"error": "bad session id"}, status_code=400)
+        await ready()
+        if await db.is_forgotten(sid):
+            return JSONResponse({"skipped": "forgotten"})
         data = await request.body()
         if len(data) > MAX_ARCHIVE or not data.startswith(ZSTD_MAGIC):
             return JSONResponse({"error": "body must be zstd, under 512 MB"}, status_code=400)
-        path = os.path.join(cfg.archive_dir, f"{sid}.jsonl.zst")
+        path = archive_path(sid)
         tmp = path + ".tmp"
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, path)
+        # Forgotten while it was being written: don't keep it.
+        if await db.is_forgotten(sid):
+            try:
+                os.remove(path)
+            except FileNotFoundError:   # forget got to it first
+                pass
+            return JSONResponse({"skipped": "forgotten"})
         return JSONResponse({"stored": os.path.basename(path), "bytes": len(data)})
+
+    def archive_path(sid: str) -> str:
+        return os.path.join(cfg.archive_dir, f"{sid}.jsonl.zst")
+
+    @mcp.custom_route("/forget", methods=["POST"])
+    async def forget(request: Request) -> JSONResponse:
+        """Body: {"session_id": "..."}. Deletes the conversation's exchanges and
+        archived transcript, and keeps them from being stored again. For
+        ./forget only; there's deliberately no MCP tool for it."""
+        await ready()
+        sid = (await request.json()).get("session_id", "")
+        if not isinstance(sid, str) or not SESSION_ID.match(sid):
+            return JSONResponse({"error": "bad session id"}, status_code=400)
+        exchanges = await db.forget(sid)
+        archived = False
+        for path in (archive_path(sid), archive_path(sid) + ".tmp"):
+            try:
+                os.remove(path)
+                archived = archived or path.endswith(".zst")
+            except FileNotFoundError:
+                pass
+        return JSONResponse({"session_id": sid, "exchanges_deleted": exchanges, "archive_deleted": archived})
+
+    @mcp.custom_route("/forgotten", methods=["GET"])
+    async def forgotten_list(_: Request) -> JSONResponse:
+        await ready()
+        return JSONResponse([{"session_id": s, "forgotten_at": when(t)} for s, t in await db.forgotten()])
 
     # ------------------------------------------------------------ repos
 

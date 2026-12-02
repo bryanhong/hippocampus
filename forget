@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Forget conversations: delete their exchanges and archived transcript from
+# hippocampus, and keep them from being stored again. Claude can't do
+# this; there's no tool for it.
+#
+#   ./forget                      list forgotten conversations
+#   ./forget SESSION_ID ...       forget these conversations
+#   ./forget FILE.jsonl ...       the same, by transcript file
+#   ./forget FOLDER               every conversation in a ~/.claude/projects folder
+#
+# A session's ID is in Claude Code's /status, in search results, and is the
+# transcript's file name in ~/.claude/projects/<folder>/. It asks before
+# forgetting, then offers to delete the transcripts from ~/.claude too
+# (Claude Code otherwise deletes them after 30 days).
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$DIR/lib/common.sh"
+[[ -f "$ENVF" ]] || die "hippocampus isn't installed here. Run ./install."
+[[ "$(code "http://localhost:$(setting PORT)/health")" == 200 ]] || die "the server isn't answering. Is Docker running?"
+PROJECTS="$HOME/.claude/projects"
+
+if [[ $# -eq 0 || "$1" == list ]]; then
+  api GET /forgotten | json "'\n'.join(['Forgotten (%d):' % len(d)] + ['  %s  %s' % (x['forgotten_at'], x['session_id']) for x in d])"
+  exit 0
+fi
+[[ "$1" == -* ]] && die "usage: ./forget [SESSION_ID | FILE.jsonl | FOLDER] ..."
+
+# Session IDs from the arguments, and the transcript file of each, if any.
+ids=() files=()
+add() {   # add ID [FILE]
+  [[ "$1" =~ ^[0-9a-fA-F-]{8,64}$ ]] || die "$1 isn't a session ID"
+  ids+=("$1")
+  local f="${2:-}"
+  if [[ -z "$f" ]]; then
+    f="$(find "$PROJECTS" -mindepth 2 -maxdepth 2 -name "$1.jsonl" 2>/dev/null | head -1)"
+  fi
+  files+=("$f")
+}
+for a in "$@"; do
+  if [[ -d "$a" ]]; then
+    found=0
+    for f in "$a"/*.jsonl; do
+      [[ -f "$f" ]] || continue
+      add "$(basename "$f" .jsonl)" "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"; found=1
+    done
+    [[ $found == 1 ]] || die "no transcripts (*.jsonl) in $a"
+  elif [[ "$a" == *.jsonl ]]; then
+    [[ -f "$a" ]] || die "$a doesn't exist"
+    add "$(basename "$a" .jsonl)" "$(cd "$(dirname "$a")" && pwd)/$(basename "$a")"
+  else
+    add "$a"
+  fi
+done
+
+# Show what each one is, from its transcript: where it started, when, and
+# the first thing typed.
+describe() {
+  python3 - "$1" <<'PY'
+import json, sys
+first = when = cwd = None
+with open(sys.argv[1], errors="replace") as f:
+    for line in f:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
+            continue
+        c = (e.get("message") or {}).get("content")
+        t = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict) and b.get("type") == "text")
+        t = " ".join(t.split())
+        if t and not t.startswith(("<", "Caveat:")):
+            first, when, cwd = t, e.get("timestamp", ""), e.get("cwd", "")
+            break
+if first:
+    print(f"      started {when[:16].replace('T', ' ')} UTC in {cwd}")
+    print(f"      \"{first[:100]}{'...' if len(first) > 100 else ''}\"")
+PY
+}
+step "Forget ${#ids[@]} conversation(s)"
+for i in "${!ids[@]}"; do
+  printf '   %s\n' "${ids[$i]}"
+  if [[ -n "${files[$i]}" ]]; then describe "${files[$i]}"; else printf '      (no transcript in %s)\n' "$PROJECTS"; fi
+done
+printf '\n   Their exchanges and archived transcripts are deleted from hippocampus\n'
+printf '   for good, and they won'"'"'t be stored again.\n'
+yes_no "   Forget them?" n || { printf '   Nothing changed.\n'; exit 0; }
+
+for id in "${ids[@]}"; do
+  api POST /forget "{\"session_id\": \"$id\"}" | json "'   done: %s, %d exchanges deleted, archive %s' % (d['session_id'], d['exchanges_deleted'], 'deleted' if d['archive_deleted'] else 'not there') if 'session_id' in d else '   FAILED: ' + d.get('error', str(d))"
+done
+
+local_files=()
+for f in "${files[@]}"; do [[ -n "$f" ]] && local_files+=("$f"); done
+if [[ ${#local_files[@]} -gt 0 ]]; then
+  printf '\n   The transcripts are still in ~/.claude/projects (hippocampus will skip them):\n'
+  printf '     %s\n' "${local_files[@]}"
+  if yes_no "   Delete them too? Claude Code can't resume these sessions afterwards." n; then
+    for f in "${local_files[@]}"; do
+      # The session's own folder holds its subagent transcripts and saved tool output.
+      rm -rf -- "$f" "${f%.jsonl}"
+      rmdir "$(dirname "$f")" 2>/dev/null || true
+    done
+    did "deleted ${#local_files[@]} transcript(s)"
+  fi
+fi

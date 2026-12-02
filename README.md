@@ -13,7 +13,7 @@ conversation is summarized, so the plan isn't lost.
 
 Claude Code deletes conversations after 30 days by default. hippocampus
 keeps a compressed copy of every transcript indefinitely, so it never
-forgets.
+forgets, unless you tell it to ([`./forget`](#forgetting-a-conversation)).
 
 Nothing leaves the computer. Each person runs their own copy; nothing is
 shared.
@@ -28,6 +28,7 @@ shared.
 * [What it changes on your computer](#what-it-changes-on-your-computer)
 * [Using it](#using-it)
 * [Choosing repos](#choosing-repos)
+* [Forgetting a conversation](#forgetting-a-conversation)
 * [Embeddings: Docker or the Ollama app](#embeddings-docker-or-the-ollama-app)
 * [Updating, going back, uninstalling](#updating-going-back-uninstalling)
 * [How it works](#how-it-works)
@@ -189,6 +190,28 @@ A repo has to be inside a folder you gave at install; Docker can't reach
 anything else. To add a folder, rerun `./install` and answer no to "Keep
 these settings?".
 
+## Forgetting a conversation
+
+To take a conversation out of hippocampus (a test session, or one where
+something sensitive was pasted), in this folder:
+
+```sh
+./forget                     # list what's been forgotten
+./forget SESSION_ID ...      # by session ID
+./forget ~/.claude/projects/-Users-me-scratch   # every conversation in a folder
+```
+
+A session's ID is in Claude Code's `/status`, in search results, and is
+the transcript's file name in `~/.claude/projects/<folder>/`. `./forget`
+shows each conversation's folder and first message and asks first. It
+deletes the conversation's exchanges and its archived transcript, and
+records the session ID so the collector never stores it again, even though
+the transcript is still in `~/.claude/projects`. Then it offers to delete
+the transcripts there too (Claude Code can't resume them afterwards).
+
+Claude can't do this: there's deliberately no tool for it. The session's
+ID stays in the list of forgotten sessions; nothing else of it is kept.
+
 ## Embeddings: Docker or the Ollama app
 
 Embeddings are what make search by meaning work. Your stored data stays in
@@ -307,6 +330,9 @@ ranks well on either comes back. One result per item, at most 25.
   encryption (FileVault, LUKS) on.
 * A program already running as you can read `~/.claude` directly; nothing
   here changes that.
+* To remove a conversation, use [`./forget`](#forgetting-a-conversation).
+  Deleting the transcript from `~/.claude` isn't enough: hippocampus keeps
+  its own copy.
 
 ## Adding skills
 
@@ -339,8 +365,8 @@ logs server` (requests, refusals, embedding errors).
 | Path | What it is |
 |------|------------|
 | `install`, `uninstall` | Set up, update, remove |
-| `repos`, `embedder` | Which repos are indexed; where embeddings come from |
-| `lib/common.sh` | Shared by those four |
+| `repos`, `embedder`, `forget` | Which repos are indexed; where embeddings come from; forgetting conversations |
+| `lib/common.sh` | Shared by those five |
 | `compose.yaml`, `Dockerfile` | The four containers; images pinned by digest |
 | `src/hippocampus/server.py` | HTTP routes for the collector, MCP tools for Claude Code |
 | `src/hippocampus/collector.py` | Reads `~/.claude` and the indexed repos, sends what changed |
