@@ -1,8 +1,18 @@
 # Shared by install, uninstall, repos, embedder and forget. Sourced, not run.
 # Expects DIR (the hippocampus folder) to be set.
 
+# Settings live outside this folder, so deleting or replacing the folder
+# (a fresh download instead of git pull) loses nothing. install leaves
+# links to env and compose.override.yaml here, so docker compose commands
+# still work from this folder.
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus"
-ENVF="$DIR/.env"
+ENVF="$CONF/env"
+OVERRIDE="$CONF/compose.override.yaml"
+REPOS_FILE="$CONF/repos"
+MEMORY_FILE="$CONF/memory"
+ROOTS_FILE="$CONF/roots.json"
+# Claude Code's user settings, where install adds the permission rules.
+CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
 # The embedding model, pinned: a version tag, and the build (digest) that
 # tag pointed to when it was pinned. Every pull is checked against the
 # build; embeddings from different builds can't be compared. Changing the
@@ -26,14 +36,73 @@ yes_no() {   # yes_no "question" default(y|n)
   a="${a:-$2}"; [[ "$a" == [yY]* ]]
 }
 # Always with the ollama profile, so stop/down/exec reach the ollama
-# container whichever embedder is in use.
-compose() { docker compose --project-directory "$DIR" --profile docker-embeddings "$@"; }
+# container whichever embedder is in use. The settings are named
+# explicitly, rather than through the links in this folder, so a missing
+# link can't make compose run without them.
+compose() {
+  local files=(-f "$DIR/compose.yaml")
+  [[ -f "$ENVF" ]] && files=(--env-file "$ENVF" "${files[@]}")
+  [[ -f "$OVERRIDE" ]] && files+=(-f "$OVERRIDE")
+  docker compose --project-directory "$DIR" "${files[@]}" --profile docker-embeddings "$@"
+}
+# The plugin's tools Claude may use without asking, when the person
+# agrees at install. The other three (unindex_repo, plan_close,
+# plan_delete) remove things, so Claude Code keeps asking for those.
+ALLOWED_TOOLS="search exchanges list_repos index_repo plan_list plan_read plan_write plan_use"
+TOOL_PREFIX=mcp__plugin_hippocampus_hippocampus__
+claude_allow() {   # claude_allow add|remove|check: our rules in Claude Code's user settings
+  # add and remove print what they changed (nothing if nothing needed to);
+  # check prints all, some or none. A settings file that isn't valid JSON
+  # is left alone, with exit status 2.
+  # shellcheck disable=SC2086
+  python3 - "$1" "$CLAUDE_SETTINGS" "$TOOL_PREFIX" $ALLOWED_TOOLS <<'PY'
+import json, os, sys, tempfile
+action, path, prefix, tools = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+rules = [prefix + t for t in tools]
+real = os.path.realpath(path)   # it may be a link into a dotfiles repo
+try:
+    data = json.load(open(real)) if os.path.exists(real) else {}
+    allow = data.get("permissions", {}).get("allow", [])
+    assert isinstance(allow, list)
+except (ValueError, AttributeError, AssertionError):
+    print(f"{path} isn't settings JSON this can read; left it alone")
+    sys.exit(2)
+if action == "check":
+    have = sum(r in allow for r in rules)
+    print("all" if have == len(rules) else "some" if have else "none")
+    sys.exit(0)
+if action == "add":
+    new = allow + [r for r in rules if r not in allow]
+else:   # every rule for this plugin's tools, including any added by hand
+    new = [r for r in allow if not (isinstance(r, str) and r.startswith(prefix))]
+if new == allow:
+    sys.exit(0)
+data.setdefault("permissions", {})["allow"] = new
+d = os.path.dirname(real)
+os.makedirs(d, exist_ok=True)
+mode = os.stat(real).st_mode & 0o777 if os.path.exists(real) else 0o644
+fd, tmp = tempfile.mkstemp(dir=d, prefix=".settings-")
+with os.fdopen(fd, "w") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.chmod(tmp, mode)
+os.replace(tmp, real)
+n = abs(len(new) - len(allow))
+print(f"{'allowed' if action == 'add' else 'removed'} {n} hippocampus tool permission(s) in {path}")
+PY
+}
+installed() {   # stop unless install has run (and moved any old settings)
+  [[ -f "$ENVF" ]] && return 0
+  [[ -f "$DIR/.env" && ! -L "$DIR/.env" ]] \
+    && die "this version keeps its settings in $CONF, and yours are still in this folder. Run ./install to move them."
+  die "hippocampus isn't installed. Run ./install."
+}
 
-setting() {   # a value from .env, empty if unset
+setting() {   # a value from the settings (env), empty if unset
   [[ -f "$ENVF" ]] || return 0
   { grep -E "^$1=" "$ENVF" || true; } | tail -1 | cut -d= -f2- | sed 's/^"//; s/"$//'
 }
-set_setting() {   # set_setting KEY VALUE: replace or add one line in .env
+set_setting() {   # set_setting KEY VALUE: replace or add one line in env
   ( umask 077
     { grep -vE "^$1=" "$ENVF" 2>/dev/null || true; printf '%s=%s\n' "$1" "$2"; } >"$ENVF.new"
     mv "$ENVF.new" "$ENVF" )

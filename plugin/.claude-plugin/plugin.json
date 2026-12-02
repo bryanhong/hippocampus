@@ -1,6 +1,6 @@
 {
   "name": "hippocampus",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Search your past Claude Code conversations, memory and repo docs, and keep project plans, on your own computer",
   "userConfig": {
     "url": {
@@ -13,7 +13,7 @@
     "token": {
       "type": "string",
       "title": "Token",
-      "description": "The server's token from .env; ./install sets this",
+      "description": "The server's token, from hippocampus's settings; ./install sets this",
       "sensitive": true,
       "required": true
     }

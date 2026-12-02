@@ -59,6 +59,12 @@ It asks for:
   Ollama app running, the app on the GPU. With Docker, **how many CPU
   cores** it may use (default half). See
   [Embeddings](#embeddings-docker-or-the-ollama-app).
+* **Whether Claude may use the everyday tools without asking**: searching,
+  reading past conversations, listing and indexing repos, and reading and
+  updating plans (default yes). Yes adds permission rules for them to
+  `~/.claude/settings.json`; otherwise Claude Code asks before Claude
+  uses them. Removing an indexed repo and closing or deleting a plan
+  always ask.
 * **Which repos to index**: none for now (the default), some by name, or
   all. Add more any time; see [Choosing repos](#choosing-repos).
 
@@ -92,17 +98,24 @@ Everything `./install` adds, and `./uninstall` removes:
 | Four containers: `server`, `postgres`, `ollama` (only when embedding in Docker), `collector` | Docker, project `hippocampus`; they restart with Docker |
 | Images: `hippocampus:local` (built here), `pgvector/pgvector`, `ollama/ollama` | Docker |
 | Volumes: `pgdata` (the database), `archive` (whole transcripts), `state` (what the collector has sent), `models` (the embedding model) | Docker, named `hippocampus_*` |
-| `.env`: the token, the database password, the port, your time zone, where embeddings come from, the CPU limit | This folder, mode 600; never committed |
-| `.repos`, `.roots.json`, `.memory`, `compose.override.yaml`: the folders repos live in, and memory folders outside `~/.claude` | This folder; never committed |
+| `env`: the token, the database password, the port, your time zone, where embeddings come from, the CPU limit | `~/.config/hippocampus`, mode 600 |
+| `repos`, `roots.json`, `memory`, `compose.override.yaml`: the folders repos live in, and memory folders outside `~/.claude` | `~/.config/hippocampus` |
+| `config`: the server's address and where this folder is, for the plugin's hooks | `~/.config/hippocampus` |
+| Links to `env` (as `.env`) and `compose.override.yaml`, so `docker compose` commands work from this folder | This folder; never committed |
 | The list of indexed repos | The database |
 | The embedding model, if you chose the Ollama app | The app; `./uninstall` leaves it (`ollama rm embeddinggemma`) |
-| The plugin's address and where this folder is, for its hooks | `~/.config/hippocampus/config` |
 | The plugin `hippocampus` and its marketplace entry (this folder) | Claude Code, user scope; the token is kept in Claude Code's secure storage |
+| If you said yes, permission rules for the everyday tools (`mcp__plugin_hippocampus_hippocampus__search` and so on) | `permissions.allow` in `~/.claude/settings.json` |
+
+The settings live outside this folder, so deleting it or replacing it
+with a fresh download loses nothing: run `./install` in the new folder
+and it finds them. (Versions before plugin 0.4 kept them in this folder;
+`./install` moves them.)
 
 It installs no LaunchAgents, cron jobs, login items or shell profile lines,
-and changes no Claude Code settings besides adding the plugin. The
-collector only reads: `~/.claude` and the repo folders are mounted
-read-only.
+and changes no Claude Code settings besides adding the plugin and the
+permission rules you agreed to. The collector only reads: `~/.claude` and
+the repo folders are mounted read-only.
 
 ## Using it
 
@@ -257,6 +270,8 @@ and says so until the pin is updated.
 **Updating:** `git pull`, then `./install`. It keeps your settings (say
 yes to "Keep these settings?"), rebuilds, and updates the plugin. If the
 update moved the model pin, everything is re-embedded in the background.
+A fresh download in place of this folder works the same way: the settings
+are in `~/.config/hippocampus`, so run `./install` in the new folder.
 
 **Changing the repo folders, port, embedder or cores:** `./install`, and
 answer no to "Keep these settings?".
@@ -272,11 +287,16 @@ git checkout <version>
 ./install
 ```
 
+A version before plugin 0.4 keeps its settings in this folder; the link
+`.env` lets it read them, but its install replaces the link with a file.
+Coming back to a newer version, `./install` then finds settings in both
+places and asks you to keep one.
+
 To restore a dump: `docker compose exec -T postgres pg_restore -U hippocampus -d hippocampus --clean <hippocampus-DATE.dump`.
 
 **Uninstalling:** `./uninstall`. It removes everything in the table
 above. It asks whether to delete your stored data too; the default keeps
-it (the Docker volumes, plus `.env` and `.repos`, which a reinstall needs
+it (the Docker volumes, plus `env` and `repos` in `~/.config/hippocampus`, which a reinstall needs
 to open it; the list of indexed repos is in the database). Deleting it offers a database dump first and needs you to
 type `delete`. It ends by checking nothing is left. Then delete this
 folder.
@@ -356,7 +376,8 @@ Run `./install --check` first.
 | A memory folder isn't indexed | It's outside `~/.claude` and was added or moved after install: rerun `./install`, which finds it and checks it |
 | A repo isn't indexed | `./repos` shows the list. It has to be a git repo with at least one commit, inside a folder you gave at install. Uncommitted changes aren't indexed |
 | `./install` says the port is in use | Pick another; rerunning keeps everything else |
-| `./install` says hippocampus is already installed but this folder has no settings | The folder was deleted or replaced (a new download instead of `git pull`), and `.env` went with it. Answer yes: it takes the token and database password from the old containers and keeps your data |
+| `./install` says hippocampus is already installed but its settings are missing | `~/.config/hippocampus/env` was deleted, or a version before 0.4 kept it in a folder that was deleted or replaced. Answer yes: it takes the token and database password from the old containers and keeps your data |
+| Claude Code asks before every hippocampus tool | You said no to allowing them, or the rules were removed from `~/.claude/settings.json`. Rerun `./install` and answer no to "Keep these settings?" to be asked again; `./install --check` says whether the rules are there |
 
 Logs: `docker compose logs -f collector` (what was sent), `docker compose
 logs server` (requests, refusals, embedding errors).

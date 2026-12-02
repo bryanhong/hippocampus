@@ -11,7 +11,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/lib/common.sh"
-[[ -f "$ENVF" ]] || die "hippocampus isn't installed here. Run ./install."
+installed
 [[ "$(code "http://localhost:$(setting PORT)/health")" == 200 ]] || die "the server isn't answering. Is Docker running?"
 
 quote() { python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"; }

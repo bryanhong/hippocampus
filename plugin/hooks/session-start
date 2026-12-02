@@ -28,10 +28,10 @@ cwd=$(field cwd)
 sid=$(field session_id)
 
 # Plans are real content, so this asks with the token: the plugin's own
-# setting, or the server's .env if Claude Code didn't pass it. It goes to
+# setting, or hippocampus's settings file if Claude Code didn't pass it. It goes to
 # curl on stdin, never on a command line.
 token="${CLAUDE_PLUGIN_OPTION_TOKEN:-}"
-[ -n "$token" ] || token=$(sed -n 's/^TOKEN=//p' "$dir/.env" 2>/dev/null)
+[ -n "$token" ] || token=$(sed -n 's/^TOKEN=//p' "$(dirname "$conf")/env" "$dir/.env" 2>/dev/null | head -1)
 if [ -n "$sid" ] && [ -n "$token" ]; then
   printf 'Authorization: Bearer %s\n' "$token" \
     | curl -fsS -m 5 -G -H @- --data-urlencode "session_id=$sid" --data-urlencode "cwd=$cwd" \

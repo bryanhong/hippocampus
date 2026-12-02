@@ -14,7 +14,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/lib/common.sh"
-[[ -f "$ENVF" ]] || die "hippocampus isn't installed here. Run ./install."
+installed
 docker info >/dev/null 2>&1 || die "Docker isn't running."
 
 restart_server() {
