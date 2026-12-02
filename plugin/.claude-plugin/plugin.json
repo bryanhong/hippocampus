@@ -1,7 +1,7 @@
 {
   "name": "hippocampus",
-  "version": "0.2.0",
-  "description": "Search your past Claude Code conversations, memory and repo docs, kept on your own computer",
+  "version": "0.3.0",
+  "description": "Search your past Claude Code conversations, memory and repo docs, and keep project plans, on your own computer",
   "userConfig": {
     "url": {
       "type": "string",

@@ -1,20 +1,46 @@
 #!/bin/sh
-# At the start of a session: says so when the hippocampus server isn't
-# answering, so search failing isn't a mystery; and, when the session is in
-# a git repo hippocampus could index but doesn't, tells Claude it can offer
-# to. Silent otherwise. Claude Code passes the session's details as JSON
-# on stdin; only "cwd" is used.
+# Runs when a session starts, resumes, is cleared or has just been
+# summarized. It:
+#   * says so when the hippocampus server isn't answering, so search
+#     failing isn't a mystery;
+#   * prints the session's project plan, if it's attached to one, so the
+#     plan survives the summary; or offers a plan whose folders include
+#     this one, or names the active plans;
+#   * when the session is in a git repo hippocampus could index but
+#     doesn't, tells Claude it can offer to.
+# Whatever it prints goes into Claude's context. Claude Code passes the
+# session's details as JSON on stdin; "session_id" and "cwd" are used.
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus/config"
 [ -f "$conf" ] || exit 0
 url=$(sed -n 's/^URL=//p' "$conf")
 dir=$(sed -n 's/^DIR=//p' "$conf")
 if ! curl -fsS -m 3 "$url/health" >/dev/null 2>&1; then
-  echo "hippocampus isn't answering at $url, so searching past conversations won't work this session. Start Docker, then run: docker compose --project-directory \"$dir\" up -d"
+  echo "hippocampus isn't answering at $url, so searching past conversations and project plans won't work this session. Start Docker, then run: docker compose --project-directory \"$dir\" up -d"
   exit 0
 fi
-cwd=$(python3 -c 'import json, sys
-try: print(json.load(sys.stdin).get("cwd", ""))
-except Exception: pass' 2>/dev/null)
+input=$(cat)
+field() {
+  printf '%s' "$input" | python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get(sys.argv[1], ""))
+except Exception: pass' "$1" 2>/dev/null
+}
+cwd=$(field cwd)
+sid=$(field session_id)
+
+# Plans are real content, so this asks with the token: the plugin's own
+# setting, or the server's .env if Claude Code didn't pass it. It goes to
+# curl on stdin, never on a command line.
+token="${CLAUDE_PLUGIN_OPTION_TOKEN:-}"
+[ -n "$token" ] || token=$(sed -n 's/^TOKEN=//p' "$dir/.env" 2>/dev/null)
+if [ -n "$sid" ] && [ -n "$token" ]; then
+  printf 'Authorization: Bearer %s\n' "$token" \
+    | curl -fsS -m 5 -G -H @- --data-urlencode "session_id=$sid" --data-urlencode "cwd=$cwd" \
+        "$url/plans/session-start" 2>/dev/null \
+    | python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get("text", ""))
+except Exception: pass' 2>/dev/null
+fi
+
 [ -n "$cwd" ] || exit 0
 answer=$(curl -fsS -m 3 -G --data-urlencode "path=$cwd" "$url/repos/check" 2>/dev/null) || exit 0
 case "$answer" in

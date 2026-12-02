@@ -1,6 +1,7 @@
 # Project plans: design
 
-Status: design only, nothing built yet.
+Status: built (plugin 0.3.0). The README's "Project plans" section is the
+user-facing description; this is the design and why.
 
 ## The problem
 
@@ -191,9 +192,10 @@ session's ID and folder on stdin and asks the server what to show:
    and mislead.
 3. **Otherwise, plans are active:** one line listing their names, so
    Claude can offer one if the conversation turns to it.
-4. **No active plans:** nothing.
+4. **No active plans:** one line with the session ID, so a plan created
+   later in the session can be attached.
 
-Every case includes the session ID for `plan_use`.
+Every case includes the session ID for `plan_use` and `plan_write`.
 
 ## Security
 

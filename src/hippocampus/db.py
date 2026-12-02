@@ -1,8 +1,10 @@
 """Postgres: schema, ingest, search.
 
-One table. Each row is one passage ("part") of one item: an exchange
-(the person's message plus Claude's reply), a doc section or a memory file. An
-item is identified by (source, ref); a long item has several parts.
+The searchable store is one table, chunks. Each row is one passage
+("part") of one item: an exchange (the person's message plus Claude's
+reply), a doc section, a memory file or a project plan. An item is
+identified by (source, ref); a long item has several parts. Plans also
+have their own tables, for saving and showing them whole.
 """
 import logging
 from dataclasses import dataclass
@@ -50,7 +52,41 @@ CREATE TABLE IF NOT EXISTS senders (
   name     text PRIMARY KEY,
   last_ok  timestamptz NOT NULL
 );
+-- Project plans (docs/plans.md). One active plan per name; finished ones
+-- are kept, and also stored in chunks (source 'plan') so search finds them.
+CREATE TABLE IF NOT EXISTS plans (
+  id          bigserial PRIMARY KEY,
+  name        text NOT NULL,
+  title       text NOT NULL,
+  body        text NOT NULL,
+  status      text NOT NULL DEFAULT 'active',   -- active | done
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  closed_at   timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS plans_active ON plans (name) WHERE status = 'active';
+-- Folders whose sessions are probably about the plan: hints, not its boundary.
+CREATE TABLE IF NOT EXISTS plan_folders (
+  plan_id  bigint NOT NULL REFERENCES plans ON DELETE CASCADE,
+  path     text NOT NULL,
+  PRIMARY KEY (plan_id, path)
+);
+-- Which plan a session is working on; shown to it again after a summary.
+CREATE TABLE IF NOT EXISTS plan_sessions (
+  session_id  text PRIMARY KEY,
+  plan_id     bigint NOT NULL REFERENCES plans ON DELETE CASCADE,
+  since       timestamptz NOT NULL DEFAULT now()
+);
+-- Every earlier body, so a bad rewrite can be undone.
+CREATE TABLE IF NOT EXISTS plan_versions (
+  plan_id   bigint NOT NULL REFERENCES plans ON DELETE CASCADE,
+  saved_at  timestamptz NOT NULL DEFAULT now(),
+  body      text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plan_versions_plan ON plan_versions (plan_id, saved_at);
 """
+
+PLAN_COLS = "id, name, title, body, status, created_at, updated_at, closed_at"
 
 
 @dataclass
@@ -130,13 +166,14 @@ class DB:
             return cur.rowcount
 
     async def missing_embeddings(self, limit: int) -> list[dict]:
-        """Parts waiting for an embedding: conversations, then memory, then
+        """Parts waiting for an embedding: conversations, then memory and plans, then
         repo docs, newest first within each."""
         async with self.pool.connection() as conn:
             cur = conn.cursor(row_factory=dict_row)
             await cur.execute(
                 """SELECT id, title, text FROM chunks WHERE embedding IS NULL
-                   ORDER BY CASE source WHEN 'conversation' THEN 0 WHEN 'memory' THEN 1 ELSE 2 END,
+                   ORDER BY CASE source WHEN 'conversation' THEN 0 WHEN 'memory' THEN 1
+                                        WHEN 'plan' THEN 1 ELSE 2 END,
                             at DESC NULLS LAST, id
                    LIMIT %s""",
                 (limit,),
@@ -315,3 +352,124 @@ class DB:
                    FROM chunks GROUP BY source ORDER BY source"""
             )
             return {r["source"]: {k: v for k, v in r.items() if k != "source"} for r in await cur.fetchall()}
+
+    # ------------------------------------------------------------ plans
+
+    async def _with_folders(self, conn, rows: list[dict]) -> list[dict]:
+        if not rows:
+            return rows
+        cur = await conn.execute(
+            "SELECT plan_id, path FROM plan_folders WHERE plan_id = ANY(%s) ORDER BY path",
+            ([r["id"] for r in rows],))
+        folders: dict[int, list[str]] = {}
+        for pid, path in await cur.fetchall():
+            folders.setdefault(pid, []).append(path)
+        for r in rows:
+            r["folders"] = folders.get(r["id"], [])
+        return rows
+
+    async def plan(self, name: str) -> dict | None:
+        """The active plan with this name, or else its most recently finished one."""
+        async with self.pool.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            await cur.execute(
+                f"""SELECT {PLAN_COLS} FROM plans WHERE name = %s
+                    ORDER BY status = 'active' DESC, closed_at DESC NULLS LAST LIMIT 1""", (name,))
+            row = await cur.fetchone()
+            return (await self._with_folders(conn, [row]))[0] if row else None
+
+    async def plan_by_id(self, plan_id: int) -> dict | None:
+        async with self.pool.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            await cur.execute(f"SELECT {PLAN_COLS} FROM plans WHERE id = %s", (plan_id,))
+            row = await cur.fetchone()
+            return (await self._with_folders(conn, [row]))[0] if row else None
+
+    async def plans(self, finished: int = 10) -> list[dict]:
+        """Active plans, newest first, then the most recently finished ones."""
+        async with self.pool.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            await cur.execute(
+                f"""(SELECT {PLAN_COLS} FROM plans WHERE status = 'active' ORDER BY updated_at DESC)
+                    UNION ALL
+                    (SELECT {PLAN_COLS} FROM plans WHERE status = 'done' ORDER BY closed_at DESC LIMIT %s)""",
+                (finished,))
+            return await self._with_folders(conn, await cur.fetchall())
+
+    async def save_plan(self, name: str, title: str | None, body: str,
+                        folders: list[str] | None, session_id: str | None) -> tuple[dict, bool]:
+        """Creates the active plan called name, or replaces its body (keeping
+        the old one in plan_versions). Returns the plan and whether it's new."""
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                cur = conn.cursor(row_factory=dict_row)
+                await cur.execute(
+                    f"SELECT {PLAN_COLS} FROM plans WHERE name = %s AND status = 'active' FOR UPDATE", (name,))
+                old = await cur.fetchone()
+                if old:
+                    if old["body"] != body:
+                        await conn.execute("INSERT INTO plan_versions (plan_id, body) VALUES (%s, %s)",
+                                           (old["id"], old["body"]))
+                    await cur.execute(
+                        f"""UPDATE plans SET title = %s, body = %s, updated_at = now()
+                            WHERE id = %s RETURNING {PLAN_COLS}""",
+                        (title or old["title"], body, old["id"]))
+                else:
+                    await cur.execute(
+                        f"INSERT INTO plans (name, title, body) VALUES (%s, %s, %s) RETURNING {PLAN_COLS}",
+                        (name, title, body))
+                row = await cur.fetchone()
+                if folders is not None:
+                    await conn.execute("DELETE FROM plan_folders WHERE plan_id = %s", (row["id"],))
+                    for f in folders:
+                        await conn.execute(
+                            "INSERT INTO plan_folders (plan_id, path) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                            (row["id"], f))
+                if session_id:
+                    await self._attach(conn, session_id, row["id"])
+                return (await self._with_folders(conn, [row]))[0], old is None
+
+    @staticmethod
+    async def _attach(conn, session_id: str, plan_id: int) -> None:
+        await conn.execute(
+            """INSERT INTO plan_sessions (session_id, plan_id) VALUES (%s, %s)
+               ON CONFLICT (session_id) DO UPDATE SET plan_id = excluded.plan_id, since = now()""",
+            (session_id, plan_id))
+
+    async def attach_plan(self, session_id: str, plan_id: int) -> None:
+        async with self.pool.connection() as conn:
+            await self._attach(conn, session_id, plan_id)
+
+    async def session_plan(self, session_id: str) -> dict | None:
+        """The active plan this session is attached to, if any."""
+        async with self.pool.connection() as conn:
+            cur = conn.cursor(row_factory=dict_row)
+            await cur.execute(
+                f"""SELECT {', '.join('p.' + c.strip() for c in PLAN_COLS.split(','))}
+                    FROM plan_sessions s JOIN plans p ON p.id = s.plan_id
+                    WHERE s.session_id = %s AND p.status = 'active'""", (session_id,))
+            row = await cur.fetchone()
+            return (await self._with_folders(conn, [row]))[0] if row else None
+
+    async def close_plan(self, plan_id: int, body: str) -> dict:
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "INSERT INTO plan_versions (plan_id, body) SELECT id, body FROM plans WHERE id = %s",
+                    (plan_id,))
+                cur = conn.cursor(row_factory=dict_row)
+                await cur.execute(
+                    f"""UPDATE plans SET body = %s, status = 'done', updated_at = now(), closed_at = now()
+                        WHERE id = %s RETURNING {PLAN_COLS}""", (body, plan_id))
+                row = await cur.fetchone()
+                await conn.execute("DELETE FROM plan_sessions WHERE plan_id = %s", (plan_id,))
+                return (await self._with_folders(conn, [row]))[0]
+
+    async def delete_plans(self, name: str) -> int:
+        """Deletes every plan with this name, its history and its search entries."""
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                cur = await conn.execute("DELETE FROM plans WHERE name = %s", (name,))
+                await conn.execute("DELETE FROM chunks WHERE source = 'plan' AND starts_with(ref, %s)",
+                                   (name + "#",))
+                return cur.rowcount

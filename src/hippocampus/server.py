@@ -8,9 +8,11 @@ import time
 from datetime import datetime
 
 from fastmcp import FastMCP
+from psycopg.errors import UniqueViolation
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from hippocampus import plans as P
 from hippocampus import repos as R
 from hippocampus import text as T
 from hippocampus.config import Config, local_zone
@@ -49,6 +51,18 @@ Then read around a conversation result with the exchanges tool. Results are
 dated; a newer file or the code itself wins over an older conversation. Say
 where an answer came from. list_repos, index_repo and unindex_repo manage
 which repos are indexed; ask before changing that list.
+
+It also keeps project plans: one markdown plan per named project, which
+can span several repos and outside systems. When the user starts work with
+several steps or sessions ahead, offer to save a plan (plan_write). While
+working on a plan, mark a step in progress when you start it and done when
+it's finished, and record decisions and changes of course in the plan as
+they happen, in the same turn. When the user asks for the plan or how it's
+going, call plan_read and show the whole plan and its status report as
+returned, not a summary. If a session-start message names a plan that may
+match this work, ask before attaching to it (plan_use). Close a plan
+(plan_close) when the user says the project is finished, and ask before
+deleting one.
 """
 
 
@@ -427,7 +441,7 @@ def build_server(cfg: Config) -> FastMCP:
         until: str | None = None,
         limit: int = 10,
     ) -> list[dict]:
-        """Search past Claude Code conversations, repo docs and memory files.
+        """Search past Claude Code conversations, repo docs, memory files and project plans.
 
         Matches by meaning and by exact words (error strings, ticket numbers,
         hostnames), merged into one ranking. Use it to find why something was
@@ -436,7 +450,7 @@ def build_server(cfg: Config) -> FastMCP:
 
         Args:
             query: what to look for, in plain words or exact terms.
-            source: "conversation", "doc" or "memory" to search one kind only.
+            source: "conversation", "doc", "memory" or "plan" to search one kind only.
             started_in: part of a folder or repo name, to search one project.
             since, until: ISO dates (YYYY-MM-DD) to bound the search.
             limit: how many results, at most 25.
@@ -457,5 +471,208 @@ def build_server(cfg: Config) -> FastMCP:
             before, after: how many exchanges either side, at most 10 each.
         """
         return await run_exchanges(session_id, ref, before, after)
+
+    # ------------------------------------------------------------ plans
+
+    def folder(path: str) -> str | None:
+        """A folder hint as an absolute path on the computer, or None."""
+        path = path.strip()
+        if path.startswith("~"):
+            path = os.environ.get("HOST_HOME", "").rstrip("/") + path[1:]
+        path = path.rstrip("/")
+        return path if path.startswith("/") else None
+
+    index_lock = asyncio.Lock()
+
+    async def index_plan(p: dict) -> None:
+        """Stores the plan as a search item, so search finds it with everything else.
+
+        One at a time, from the plan as it is now: two saves at once would
+        otherwise both replace the item and collide, or leave the older body.
+        """
+        async with index_lock:
+            p = await db.plan_by_id(p["id"])
+            if p is not None:
+                await index_plan_now(p)
+
+    async def index_plan_now(p: dict) -> None:
+        title = f"Plan {p['name']}: {p['title']}" + (" (finished)" if p["status"] == "done" else "")
+        item = Item(source="plan", ref=f"{p['name']}#{p['id']}", text=p["body"], title=title,
+                    started_in=p["name"], at=p["updated_at"])
+        parts = T.split(T.redact(p["body"]))
+        if await db.replace_item(item, parts, [T.digest(x) for x in parts]):
+            wake.set()
+
+    def summary(p: dict) -> dict:
+        steps, _ = P.parse(p["body"])
+        return {"name": p["name"], "title": p["title"], "status": "active" if p["status"] == "active" else "finished",
+                "steps": P.counts(steps), "last_saved": when(p["updated_at"]),
+                "finished": when(p["closed_at"]), "folders": p["folders"]}
+
+    @mcp.custom_route("/plans/session-start", methods=["GET"])
+    async def plans_session_start(request: Request) -> JSONResponse:
+        """For the session-start hook (needs the token): ?session_id=&cwd=.
+        Returns {"text": ...}, what the hook prints into the session."""
+        await ready()
+        sid, cwd = request.query_params.get("session_id", ""), request.query_params.get("cwd", "").rstrip("/")
+        if not SESSION_ID.match(sid):
+            return JSONResponse({"error": "bad session id"}, status_code=400)
+        attached = await db.session_plan(sid)
+        active = [p for p in await db.plans(finished=0)] if not attached else []
+        hinted = [p for p in active if cwd and any(cwd == f or cwd.startswith(f + "/") for f in p["folders"])]
+        return JSONResponse({"text": P.session_start(sid, attached, hinted, active, when)})
+
+    @mcp.tool
+    async def plan_list() -> list[dict]:
+        """List the user's project plans: active ones, then recently finished.
+
+        Use when the user mentions a project by name, asks what's in
+        progress, or before creating a plan, to avoid a duplicate.
+        """
+        await ready()
+        return [summary(p) for p in await db.plans()]
+
+    @mcp.tool
+    async def plan_read(name: str, open_first: bool = False) -> str:
+        """Return a project plan in full, with a status report for every step.
+
+        Use when the user asks for the plan, its status or what's left, and
+        show the result whole, as returned, not a summary; and before
+        changing a plan, since the copy in your context may be older than
+        the last save.
+
+        Args:
+            name: the plan's name, as plan_list shows it.
+            open_first: list open steps (in progress, blocked, to do) first
+                in the status report; use it when the user asks what's left.
+        """
+        await ready()
+        p = await db.plan(name)
+        if p is None:
+            return f"There's no plan called {name}. plan_list shows the plans there are."
+        return P.render(p, when, open_first)
+
+    @mcp.tool
+    async def plan_write(name: str, body: str, title: str | None = None,
+                         folders: list[str] | None = None, session_id: str | None = None) -> dict:
+        """Create or replace a project's plan. Send the whole plan each time.
+
+        Use it whenever a step changes status or a decision is made, in the
+        same turn, so the saved plan is never behind the work. Read the
+        plan first (plan_read) if your copy may be stale.
+
+        The body is markdown: the goal, what the project touches (repos,
+        tickets, pages, dashboards), phases as headings, and steps as
+        checklist lines marked [ ] to do, [>] in progress, [x] done, [!]
+        blocked (say on what), [-] dropped (say why). Record decisions in
+        it as they're made.
+
+        Args:
+            name: short, lowercase letters, digits and dashes
+                (e.g. billing-migration). One active plan per name.
+            body: the whole plan.
+            title: a one-line title; required for a new plan.
+            folders: absolute paths of folders where this project is
+                worked on, so sessions started there are offered the plan.
+                Hints only; replaces the list when given.
+            session_id: this session's ID, from the hippocampus
+                session-start message. It attaches the session to the plan,
+                so the plan is shown again after a summary.
+        """
+        await ready()
+        if err := P.check_name(name):
+            return {"ok": False, "error": err}
+        if len(body) > P.MAX_BODY:
+            return {"ok": False, "error": f"the plan is {len(body):,} characters; the limit is {P.MAX_BODY:,}"}
+        steps, problems = P.parse(body)
+        if problems:
+            return {"ok": False, "error": "not saved: " + "; ".join(problems)}
+        if session_id and not SESSION_ID.match(session_id):
+            return {"ok": False, "error": "session_id isn't a session ID; it's in the session-start message"}
+        if folders is not None:
+            norm = [folder(f) for f in folders]
+            if None in norm:
+                return {"ok": False, "error": "folders must be absolute paths (or start with ~)"}
+            folders = sorted(set(norm))
+        existing = await db.plan(name)
+        if (existing is None or existing["status"] != "active") and not (title or "").strip():
+            return {"ok": False, "error": "a new plan needs a title"}
+        args = (name, (title or "").strip() or None, body, folders, session_id)
+        try:
+            p, created = await db.save_plan(*args)
+        except UniqueViolation:   # another session created it a moment ago: save over it
+            p, created = await db.save_plan(*args)
+        await index_plan(p)
+        out = {"ok": True, "result": "created" if created else "saved", "name": name,
+               "steps": P.counts(steps), "characters": len(body),
+               "attached": bool(session_id)}
+        if len(body) > P.WARN_AT:
+            out["warning"] = (f"the plan is {len(body):,} characters. Past about 9,000 it's too long to show in "
+                              "full at session start, and the session gets only the status report and a "
+                              "prompt to call plan_read. Consider moving finished detail out, or splitting "
+                              "the project.")
+        if created and not session_id:
+            out["note"] = ("not attached to this session; pass session_id (from the session-start message) "
+                           "or call plan_use, so the plan comes back after a summary")
+        return out
+
+    @mcp.tool
+    async def plan_use(name: str, session_id: str) -> dict:
+        """Attach this session to a plan, so it's shown again after the
+        conversation is summarized or resumed.
+
+        Use when the user confirms this session is about that project.
+
+        Args:
+            name: the plan's name.
+            session_id: this session's ID, from the hippocampus session-start message.
+        """
+        await ready()
+        if not SESSION_ID.match(session_id):
+            return {"ok": False, "error": "session_id isn't a session ID; it's in the session-start message"}
+        p = await db.plan(name)
+        if p is None or p["status"] != "active":
+            return {"ok": False, "error": f"there's no active plan called {name}"}
+        await db.attach_plan(session_id, p["id"])
+        return {"ok": True, "result": f"this session is attached to {name}; read it with plan_read"}
+
+    @mcp.tool
+    async def plan_close(name: str, note: str) -> dict:
+        """Mark a plan finished, with a note on how it ended. It stays
+        searchable and readable, and stops being shown at session start.
+
+        Use only when the user says the project is done (or abandoned).
+
+        Args:
+            name: the plan's name.
+            note: how it ended: what shipped, what was dropped, anything a
+                later reader should know.
+        """
+        await ready()
+        p = await db.plan(name)
+        if p is None or p["status"] != "active":
+            return {"ok": False, "error": f"there's no active plan called {name}"}
+        stamp = datetime.now(zone).strftime("%Y-%m-%d")
+        body = f"{p['body'].rstrip()}\n\n## Closed {stamp}\n\n{note.strip()}\n"
+        p = await db.close_plan(p["id"], body)
+        await index_plan(p)
+        return {"ok": True, "result": f"{name} is finished", **summary(p)}
+
+    @mcp.tool
+    async def plan_delete(name: str) -> dict:
+        """Delete a plan permanently: every plan with this name, active or
+        finished, its earlier versions and its search entries.
+
+        Use only when the user asks for that, and confirm with them first;
+        closing a plan (plan_close) keeps it as history instead.
+
+        Args:
+            name: the plan's name.
+        """
+        await ready()
+        n = await db.delete_plans(name)
+        if not n:
+            return {"ok": False, "error": f"there's no plan called {name}"}
+        return {"ok": True, "result": f"deleted {n} plan(s) called {name}"}
 
     return mcp

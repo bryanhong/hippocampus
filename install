@@ -20,6 +20,30 @@ pass() { printf '   PASS  %s\n' "$*"; PASSED=$((PASSED + 1)); }
 fail() { printf '   FAIL  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '         %s\n' "$2"; FAILED=$((FAILED + 1)); }
 warn() { printf '   WARN  %s\n' "$1"; [[ -n "${2:-}" ]] && printf '         %s\n' "$2"; }
 logs() { printf 'docker compose --project-directory "%s" logs %s' "$DIR" "$1"; }
+# mcp_tools URL: an MCP session's instructions, then " name name ... " of its
+# tools, sorted. The token goes to Python on stdin.
+mcp_tools() {
+  printf '%s' "$TOKEN" | python3 -c '
+import json, sys, urllib.request
+url, token = sys.argv[1] + "/mcp", sys.stdin.read().strip()
+def call(msg, sid=None):
+    h = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+         "Accept": "application/json, text/event-stream"}
+    if sid: h["mcp-session-id"] = sid
+    r = urllib.request.urlopen(urllib.request.Request(url, json.dumps(msg).encode(), h), timeout=10)
+    body = r.read().decode()
+    data = [l[5:].strip() for l in body.splitlines() if l.startswith("data:")] or [body]
+    return r.headers.get("mcp-session-id"), (json.loads(data[-1]) if data[-1] else {})
+try:
+    sid, init = call({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+                      "capabilities": {}, "clientInfo": {"name": "install-check", "version": "1"}}})
+    call({"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+    _, tl = call({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, sid)
+    print(init["result"].get("instructions", "").replace("\n", " "))
+    print(" " + " ".join(sorted(t["name"] for t in tl["result"]["tools"])) + " ")
+except Exception as e:
+    print("error:", e)' "$1"
+}
 
 # ---------------------------------------------------------------- checks
 checks() {
@@ -46,6 +70,13 @@ checks() {
     pass "MCP tells Claude when to search (server instructions)"
   else
     fail "MCP sends no instructions, so Claude won't search unless asked" "Rerun ./install to rebuild the server."
+  fi
+  # And that it offers the plan tools, with instructions saying when to use them.
+  local tools; tools="$(mcp_tools "$url")"
+  if [[ "$tools" == *"project plans"*" plan_close plan_delete plan_list plan_read plan_use plan_write "* ]]; then
+    pass "MCP offers the project plan tools and says when to use them"
+  else
+    fail "MCP doesn't offer the project plan tools, or its instructions don't mention plans" "Rerun ./install to rebuild the server."
   fi
 
   local emb; emb="$(embed_status)"

@@ -1,6 +1,6 @@
 ---
 name: hippocampus
-description: Search past Claude Code conversations, memory and repo docs with the hippocampus MCP tools. Use before asking the user why something is the way it is, whether a problem was solved before, what was decided about a project, or where a past discussion happened. Also use when the user asks to "search my history", "what did we do about X", or "find the conversation where".
+description: Search past Claude Code conversations, memory and repo docs with the hippocampus MCP tools, and keep project plans there. Use before asking the user why something is the way it is, whether a problem was solved before, what was decided about a project, or where a past discussion happened. Also use when the user asks to "search my history", "what did we do about X", or "find the conversation where".
 ---
 
 # Searching past work
@@ -52,6 +52,24 @@ are, repo docs only for listed repos.
   user can judge it.
 - A result with a `note` saying embeddings are unavailable means only exact
   words matched; try other wordings.
+
+## Project plans
+
+For work with several steps or sessions ahead, keep a plan with the
+`plan_*` tools: one markdown plan per named project (a project can span
+several repos and outside systems; list them in the plan).
+
+- Steps are checklist lines; the mark is the status: `[ ]` to do, `[>]`
+  in progress, `[x]` done, `[!]` blocked, `[-]` dropped.
+- `plan_write` saves the whole plan. Pass the `session_id` from the
+  hippocampus session-start message, so the plan is shown again after a
+  summary. Save in the same turn a step changes or a decision is made.
+- When the user asks for the plan, call `plan_read` and show the result
+  whole, not a summary.
+- If the session-start message offers a plan for this folder, ask the user
+  before attaching it with `plan_use`.
+- `plan_close` when the user says the project is done; ask before
+  `plan_delete`.
 
 If the tools aren't available, the server is probably not running: the
 user can start Docker, then run `docker compose up -d` in the hippocampus

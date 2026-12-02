@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 652" role="img" aria-labelledby="t d">
   <title id="t">hippocampus on one computer</title>
-  <desc id="d">Everything runs on one computer, in three tiers. At the top, Claude Code loads the hippocampus plugin: MCP tools to search, read exchanges and manage indexed repos, server instructions saying when to search, a session-start check that the server is up (and an offer to index the current repo), and a session-end nudge. It talks to the server over MCP. In the middle, Docker runs the collector, the server and ollama. The collector sends conversations, memory and repo docs to the server, newest first, every five minutes or when nudged. The server listens only on 127.0.0.1, splits, redacts, stores and searches, and embeds in the background using ollama (embeddinggemma, pinned; on the CPU in a container, or the Ollama app on the Mac's GPU). It stores text and embeddings in postgres with pgvector and whole compressed transcripts in the archive volume. At the bottom, your files: ~/.claude, memory folders outside it, and the repo folders you chose, mounted read-only into the collector.</desc>
+  <desc id="d">Everything runs on one computer, in three tiers. At the top, Claude Code loads the hippocampus plugin: MCP tools to search, read exchanges, keep project plans and manage indexed repos, server instructions saying when to use them, a session-start hook that checks the server is up, shows the session its project plan, and offers to index the current repo, and a session-end nudge. It talks to the server over MCP. In the middle, Docker runs the collector, the server and ollama. The collector sends conversations, memory and repo docs to the server, newest first, every five minutes or when nudged. The server listens only on 127.0.0.1, splits, redacts, stores and searches, keeps project plans, and embeds in the background using ollama (embeddinggemma, pinned; on the CPU in a container, or the Ollama app on the Mac's GPU). It stores text, embeddings and plans in postgres with pgvector and whole compressed transcripts in the archive volume. At the bottom, your files: ~/.claude, memory folders outside it, and the repo folders you chose, mounted read-only into the collector.</desc>
   <style>
     :root { --bg:#FFFFFF; --ink:#191A35; --ink-2:#55537A; --group:#F6F5FC; --group-line:#C8C4E4;
       --pod:#ECE9F8; --pod-line:#59469D; --store:#F8E7EE; --store-line:#85264F;
@@ -30,9 +30,9 @@
   <text class="g" x="42" y="72">CLAUDE CODE</text>
   <rect class="pod" x="160" y="84" width="360" height="110" rx="6"/>
   <text class="t" x="340" y="106" text-anchor="middle">hippocampus plugin</text>
-  <text class="s" x="340" y="125" text-anchor="middle">MCP tools: search, exchanges, list / index / unindex repos</text>
-  <text class="s" x="340" y="141" text-anchor="middle">server instructions: when to search, unprompted</text>
-  <text class="s" x="340" y="157" text-anchor="middle">session start: is the server up? index this repo?</text>
+  <text class="s" x="340" y="125" text-anchor="middle">MCP tools: search, exchanges, project plans, repos</text>
+  <text class="s" x="340" y="141" text-anchor="middle">server instructions: when to search, when to plan</text>
+  <text class="s" x="340" y="157" text-anchor="middle">session start: server up? this session's plan? index repo?</text>
   <text class="s" x="340" y="173" text-anchor="middle">session end: nudge the collector</text>
 
   <!-- Docker -->
@@ -62,7 +62,7 @@
 
   <rect class="store" x="252" y="426" width="176" height="56" rx="6"/>
   <text class="t m" x="340" y="449" text-anchor="middle">postgres</text>
-  <text class="s" x="340" y="467" text-anchor="middle">text and embeddings</text>
+  <text class="s" x="340" y="467" text-anchor="middle">text, embeddings, plans</text>
   <rect class="store" x="460" y="426" width="176" height="56" rx="6"/>
   <text class="t" x="548" y="449" text-anchor="middle">archive volume</text>
   <text class="s" x="548" y="467" text-anchor="middle">whole transcripts, zstd</text>

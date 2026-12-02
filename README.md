@@ -8,6 +8,8 @@ hippocampus keeps every Claude Code conversation, Claude's memory files
 and the docs of the repos you choose, and gives every Claude Code session
 two tools to search them: by meaning ("how did we handle retries for the
 billing API") and by exact words (an error message, a ticket number).
+For longer projects it keeps a plan, and shows it to Claude again after a
+conversation is summarized, so the plan isn't lost.
 
 Claude Code deletes conversations after 30 days by default. hippocampus
 keeps a compressed copy of every transcript indefinitely, so it never
@@ -18,7 +20,7 @@ shared.
 
 <br clear="left">
 
-![One computer, three tiers. Claude Code loads the hippocampus plugin (MCP tools, server instructions, a session-start check, a session-end nudge) and talks to the server over MCP. Docker runs the collector, the server on 127.0.0.1 and ollama (or the Ollama app); the server stores text and embeddings in postgres and whole transcripts in the archive volume. The collector reads your files read-only: ~/.claude, memory folders outside it, and the repo folders you chose.](docs/overview.svg)
+![One computer, three tiers. Claude Code loads the hippocampus plugin (MCP tools including project plans, server instructions, a session-start hook that also shows the session its plan, a session-end nudge) and talks to the server over MCP. Docker runs the collector, the server on 127.0.0.1 and ollama (or the Ollama app); the server stores text, embeddings and plans in postgres and whole transcripts in the archive volume. The collector reads your files read-only: ~/.claude, memory folders outside it, and the repo folders you chose.](docs/overview.svg)
 
 ## Contents
 
@@ -116,6 +118,12 @@ we decide about retries in the alpha service".
 | `list_repos` | nothing | Indexed repos, and the repos that could be |
 | `index_repo` | a path inside the repo (Claude passes its working directory) or the repo's folder name | Starts indexing it within a minute |
 | `unindex_repo` | the repo's path or folder name | Stops indexing it and deletes its sections |
+| `plan_list` | nothing | Active project plans, then recently finished ones |
+| `plan_read` | a plan's name; optional `open_first` | The whole plan, then every step's status |
+| `plan_write` | `name`, the whole `body`; `title` for a new plan; optional `folders`, `session_id` | Creates or replaces the plan |
+| `plan_use` | `name`, `session_id` | Attaches the session to the plan |
+| `plan_close` | `name`, a closing `note` | Marks it finished; it stays searchable |
+| `plan_delete` | `name` | Deletes it and its history |
 
 From a terminal:
 
@@ -127,6 +135,37 @@ printf 'Authorization: Bearer %s\n' "$T" | curl -s -H @- localhost:8765/status |
 
 `/status` shows how much is stored, how much is waiting for embeddings,
 memory files per memory folder, and when the collector last finished a run.
+
+### Project plans
+
+For work that spans several sessions, Claude can keep a plan in
+hippocampus so it isn't lost as a conversation grows or is summarized.
+Claude offers one when you start something with several steps ahead, or
+ask for it ("save a plan for this").
+
+* A plan belongs to a named project (`billing-migration`), not a folder:
+  a project can span several repos, tickets and dashboards, and the plan
+  lists what it touches.
+* It's one markdown document. Steps are checklist lines, and the mark is
+  the step's status: `[ ]` to do, `[>]` in progress, `[x]` done, `[!]`
+  blocked, `[-]` dropped. Claude updates it as steps change and decisions
+  are made, and every earlier version is kept.
+* A session working on a plan is attached to it. The plugin's
+  session-start hook then shows the whole plan to that session again when
+  it's resumed and right after it's summarized. A new session started in
+  one of the plan's folders is offered the plan; any other new session gets
+  one line naming the active plans.
+* Ask for it ("show me the plan", "what's left on billing-migration") and
+  Claude shows the whole plan and the status of every step.
+* When the project ends, Claude closes the plan with a note on how it
+  ended. Closed plans stay searchable; deleting one is separate, and
+  Claude asks first.
+
+Claude Code shows at most 10,000 characters of a hook's output, so a
+plan over about 9,000 characters is too long to show in full at session
+start: the session gets the status report and is told to read the plan.
+Claude warns when a plan gets that long. The design is in
+[docs/plans.md](docs/plans.md).
 
 ## Choosing repos
 
@@ -258,6 +297,7 @@ ranks well on either comes back. One result per item, at most 25.
 * Every request except `/health`, `/sync` and `/repos/check` (whether
   one given repo is indexed, for the session-start hook) needs the token, which
   `./install` generates and hands to the plugin. You never type or see it.
+  The session-start hook sends it too, to fetch the session's plan.
 * Requests from web pages are refused (any `Origin` header, or a `Host`
   that isn't `localhost`), so a malicious page in your browser can't read
   your history through `localhost`, even with DNS rebinding.
@@ -306,7 +346,8 @@ logs server` (requests, refusals, embedding errors).
 | `src/hippocampus/collector.py` | Reads `~/.claude` and the indexed repos, sends what changed |
 | `src/hippocampus/repos.py` | Which repos can be indexed, and finding one from a path or name |
 | `src/hippocampus/docs.py` | Splits Markdown and HTML into sections |
-| `src/hippocampus/db.py` | Postgres schema, storing, search |
+| `src/hippocampus/plans.py` | Project plans: step marks, the status report, what the session-start hook shows |
+| `src/hippocampus/db.py` | Postgres schema, storing, search, plans |
 | `src/hippocampus/text.py` | Redaction and splitting long text |
 | `src/hippocampus/auth.py` | Token, `Host` and `Origin` checks |
 | `plugin/` | The Claude Code plugin: MCP server, hooks, skills |
