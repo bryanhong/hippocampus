@@ -88,7 +88,7 @@ checks() {
 
   if claude plugin list 2>/dev/null | grep -q hippocampus; then pass "the Claude Code plugin is installed"
   else fail "the Claude Code plugin isn't installed" "Rerun ./install."; fi
-  c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/search?q=install%20check&limit=1" -H @-)"
+  c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/search?q=install%20check&limit=1" -H @- -m 60)"
   [[ "$c" == 200 ]] && pass "search runs" || fail "search got HTTP $c" "$(logs server)"
 
   # The collector: ask it to run now, then wait for its check-in.
@@ -155,8 +155,34 @@ ok "Docker, Docker Compose, Claude Code, curl, openssl, git, python3"
 
 # ---------------------------------------------------------------- settings
 step "Settings"
-keep=n
-if [[ -f "$ENVF" ]]; then
+PROJECT="$(setting COMPOSE_PROJECT_NAME)"; PROJECT="${PROJECT:-${COMPOSE_PROJECT_NAME:-hippocampus}}"
+keep=n recovered=n
+# A database but no .env: installed from a folder that's since been deleted
+# or replaced. New secrets would lock the server out of its own database
+# and the plugin out of the server, so take them from the old containers.
+if [[ ! -f "$ENVF" ]] && docker volume ls -q | grep -qx "${PROJECT}_pgdata"; then
+  printf '   hippocampus is already installed on this computer, but this folder has no\n'
+  printf '   settings (.env): it was installed from a folder that has since been\n'
+  printf '   deleted or replaced. Its data is still in Docker.\n'
+  old="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" \
+           --filter "label=com.docker.compose.service=server" | head -1)"
+  [[ -n "$old" ]] || die "its containers are gone too, so its token and database password can't be
+   recovered. Put back the old .env if you have a copy, then rerun. To start
+   over instead, delete the old data (everything stored, for good):
+     docker volume rm ${PROJECT}_pgdata ${PROJECT}_archive ${PROJECT}_state"
+  oldenv="$(docker inspect "$old" --format '{{range .Config.Env}}{{println .}}{{end}}')"
+  t="$(sed -n 's/^TOKEN=//p' <<<"$oldenv")"; pw="$(sed -n 's/^PGPASSWORD=//p' <<<"$oldenv")"
+  [[ -n "$t" && -n "$pw" ]] || die "the old server container doesn't have its token and database password."
+  yes_no "   Recover its token and database password from the old containers and keep its data?" y \
+    || die "nothing changed."
+  oldport="$(docker inspect "$old" --format '{{range (index .HostConfig.PortBindings "8000/tcp")}}{{.HostPort}}{{end}}' 2>/dev/null || true)"
+  set_setting TOKEN "$t"; set_setting PGPASSWORD "$pw"
+  [[ "$oldport" =~ ^[0-9]+$ ]] && set_setting PORT "$oldport"
+  unset t pw oldenv
+  recovered=y
+  did "recovered the token and database password; now choose the settings again"
+fi
+if [[ -f "$ENVF" && $recovered == n ]]; then
   e="$(setting EMBEDDER)"
   printf '   Already installed here: port %s, embeddings from %s, repos can be indexed from:\n' \
     "$(setting PORT)" "$([[ $e == app ]] && echo 'the Ollama app' || echo Docker)"
@@ -254,6 +280,19 @@ yes_no "   Go ahead?" y || die "nothing changed."
 
 # ---------------------------------------------------------------- files
 step "Writing settings"
+# Stop the running containers first. One whose folder was deleted restarts
+# in a loop, and Docker recreates each missing mount source as an empty
+# folder, so .roots.json would come back as a folder as soon as it's gone.
+# The containers are recreated with these settings below anyway.
+running="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT")"
+if [[ -n "$running" ]]; then
+  docker stop $running >/dev/null && did "stopped the running containers, to restart them with these settings"
+fi
+# Left by Docker when the folder was replaced (above): an empty folder.
+if [[ -d "$DIR/.roots.json" ]]; then
+  rmdir "$DIR/.roots.json" 2>/dev/null \
+    || die "$DIR/.roots.json is a folder with files in it. Move it out of the way and rerun."
+fi
 mkdir -p "$CONF"
 if [[ "$EMBEDDER" == app ]]; then OURL="$APP_URL_FROM_DOCKER" PROFILES=""
 else OURL="$DOCKER_OLLAMA_URL" PROFILES=docker-embeddings; fi

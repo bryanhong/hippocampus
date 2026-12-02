@@ -356,6 +356,7 @@ Run `./install --check` first.
 | A memory folder isn't indexed | It's outside `~/.claude` and was added or moved after install: rerun `./install`, which finds it and checks it |
 | A repo isn't indexed | `./repos` shows the list. It has to be a git repo with at least one commit, inside a folder you gave at install. Uncommitted changes aren't indexed |
 | `./install` says the port is in use | Pick another; rerunning keeps everything else |
+| `./install` says hippocampus is already installed but this folder has no settings | The folder was deleted or replaced (a new download instead of `git pull`), and `.env` went with it. Answer yes: it takes the token and database password from the old containers and keeps your data |
 
 Logs: `docker compose logs -f collector` (what was sent), `docker compose
 logs server` (requests, refusals, embedding errors).
