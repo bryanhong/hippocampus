@@ -413,6 +413,35 @@ class DB:
                 (finished,))
             return await self._with_folders(conn, await cur.fetchall())
 
+    async def edit_plan(self, name: str, change, session_id: str | None):
+        """Changes the active plan called name with change(body), which
+        returns (new body, None) or (None, why not), under the plan's row
+        lock, so edits from several sessions queue instead of overwriting
+        each other. Returns (plan, None) when saved, (None, None) when the
+        body didn't change, or (None, why not)."""
+        async with self.pool.connection() as conn:
+            async with conn.transaction():
+                cur = conn.cursor(row_factory=dict_row)
+                await cur.execute(
+                    f"SELECT {PLAN_COLS} FROM plans WHERE name = %s AND status = 'active' FOR UPDATE", (name,))
+                old = await cur.fetchone()
+                if old is None:
+                    return None, f"there's no active plan called {name}; plan_list shows the plans"
+                body, err = change(old["body"])
+                if err:
+                    return None, err
+                if body == old["body"]:
+                    return None, None
+                await conn.execute("INSERT INTO plan_versions (plan_id, body) VALUES (%s, %s)",
+                                   (old["id"], old["body"]))
+                await cur.execute(
+                    f"UPDATE plans SET body = %s, updated_at = now() WHERE id = %s RETURNING {PLAN_COLS}",
+                    (body, old["id"]))
+                row = await cur.fetchone()
+                if session_id:
+                    await self._attach(conn, session_id, row["id"])
+                return (await self._with_folders(conn, [row]))[0], None
+
     async def save_plan(self, name: str, title: str | None, body: str,
                         folders: list[str] | None, session_id: str | None) -> tuple[dict, bool]:
         """Creates the active plan called name, or replaces its body (keeping

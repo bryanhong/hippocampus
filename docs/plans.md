@@ -103,6 +103,7 @@ Each save replaces that chunk.
 | `plan_list()` | Active plans (name, title, last updated), then recently finished ones |
 | `plan_read(name)` | The whole plan, active or finished, followed by a status report: each step with its status under its phase heading, and counts per status |
 | `plan_write(name, title, body, folders?)` | Creates the plan, or replaces its body (the old body goes to `plan_versions`); `folders` sets the hints |
+| `plan_edit(name, edits, session_id?)` | Swaps exact pieces of the body (`old` must occur once; all edits apply or none), for small changes; the old body goes to `plan_versions` |
 | `plan_use(name, session_id)` | Says this session is working on that plan, so it's injected from now on |
 | `plan_close(name, note)` | Marks it done, appends the note (how it ended) and stops injection |
 | `plan_delete(name)` | Deletes the plan and its history; Claude asks first |
@@ -111,9 +112,10 @@ Each save replaces that chunk.
 learns its session ID from the hook's injected text (below), since the
 server can't see it.
 
-A replace instead of small edit operations keeps the tool simple, and
-`plan_versions` covers mistakes. If plans grow large enough that rewriting
-the whole body is slow or error-prone, a section edit can come later.
+`plan_write` replaces the whole body; `plan_edit` was added later (see
+"Keeping the plan current") because resending a long plan to flip one
+mark made Claude put updates off. Both keep the old body in
+`plan_versions`, which covers mistakes.
 
 ## Asking for the plan
 
@@ -131,22 +133,11 @@ Like the search tools, the plan tools must not depend on a CLAUDE.md line
 or a skill to be used. Two places carry it, and both reach every session
 where the server is connected.
 
-**Server instructions** (`INSTRUCTIONS` in `server.py`) gain this
-paragraph:
-
-```
-It also keeps project plans: one markdown plan per named project, which
-can span several repos and outside systems. When the user starts work with
-several steps or sessions ahead, offer to save a plan (plan_write). While
-working on a plan, mark a step in progress when you start it and done when
-it's finished, and record decisions and changes of course in the plan as
-they happen, in the same turn. When the user asks for the plan or how it's
-going, call plan_read and show the whole plan and its status report as
-returned, not a summary. If a session-start message names a plan that may
-match this work, ask before attaching to it (plan_use). Close a plan
-(plan_close) when the user says the project is finished, and ask before
-deleting one.
-```
+**Server instructions** (`INSTRUCTIONS` in `server.py`) carry the plan
+rules: offer a plan for work with several steps ahead; mark steps as they
+start and finish; keep the plan matching the work (the list of what
+counts is under "Keeping the plan current"); show the whole plan when
+asked; ask before attaching, and before deleting.
 
 **Tool descriptions** (each tool's docstring, which MCP sends with the
 tool list), so each tool says when to use it, not only what it does:
@@ -160,9 +151,10 @@ tool list), so each tool says when to use it, not only what it does:
   copy in your context may be stale.
 * `plan_write`: Create or replace a project's plan (markdown; steps are
   checklist lines marked `[ ]` to do, `[>]` in progress, `[x]` done, `[!]`
-  blocked, `[-]` dropped). Send the whole body each time. Use it whenever a
-  step changes status or a decision is made, so the saved plan is never
-  behind the work.
+  blocked, `[-]` dropped). Send the whole body. Use it to create or
+  restructure; `plan_edit` for small changes.
+* `plan_edit`: Swap exact pieces of the plan's text. Use it as soon as a
+  small change happens: a mark, a step added or reworded, a decision.
 * `plan_use`: Attach this session to a plan, so it's shown again after
   the conversation is summarized or resumed. Use when the user confirms the
   session is about that project.
@@ -196,6 +188,65 @@ session's ID and folder on stdin and asks the server what to show:
    later in the session can be attached.
 
 Every case includes the session ID for `plan_use` and `plan_write`.
+
+## Keeping the plan current
+
+Status: built (plugin 0.5.0).
+
+In use, saved plans fell behind the work. Claude marked steps done, but
+when a step hit something unexpected (a workaround, an extra step, a
+dropped one, a different approach) the plan went on describing the
+original route. Three causes:
+
+1. **What counts as a change wasn't said.** The rules named a step
+   changing status and a decision being made. A detour in the middle of a
+   step reads as doing the step, not as either.
+2. **The plan was in front of Claude only at session start and right
+   after a summary.** In between it was one paragraph of the server
+   instructions, which gets less attention as a session grows: exactly
+   the long sessions where plans drift.
+3. **Every update resent the whole plan.** Rewriting several thousand
+   characters to change one line is the kind of work that gets batched
+   "for later".
+
+The fixes, one per cause:
+
+1. **One list of what counts**, the same in the server instructions, the
+   `plan_write` and `plan_edit` descriptions, the skill, the session-start
+   header and the per-message line (the last two take it from
+   `plans.DRIFT`; keep the others in step when it changes): update
+   the plan before carrying on whenever a step is added, split, reordered
+   or dropped; the approach for a step changes; Claude hits a blocker or
+   something the plan didn't expect; it learns something that changes
+   later steps; or the user changes direction. Claude says in one line
+   what it changed, so the person sees the plan move.
+2. **A line on every message.** The plugin's `UserPromptSubmit` hook
+   (`plugin/hooks/prompt-submit`) asks `/plans/turn?session_id=` (needs
+   the token) and prints what comes back, which Claude Code adds to
+   Claude's context with the message. For a session attached to a plan
+   it's one line: the plan's name, the step in progress, when it was last
+   saved and how many of the person's messages ago, and the list above.
+   Every `STALE_TURNS` (5) messages without a save it's firmer: compare
+   the plan with what's happened before replying, and carry on silently
+   if it still matches. A session not attached to a plan gets nothing.
+   The count is kept in the server's memory (session ID, the plan's
+   `updated_at` when counted, messages since); a save anywhere resets it,
+   and a restart only resets it early. About 300 characters a message,
+   only while attached.
+3. **`plan_edit`.** Each edit is an exact `old` text, found once, and its
+   `new` text, applied in order, all or none, like Claude Code's own Edit
+   tool. The result must still parse. The edits are applied inside the
+   save's transaction, under the plan's row lock (`DB.edit_plan`), so
+   edits from several sessions at once queue and each applies to the
+   latest body; none overwrites another.
+
+`./install --check` confirms the instructions mention `plan_edit`, the
+tool list includes it, and `/plans/turn` answers. `plan_edit` joins the
+everyday tools Claude may use without asking.
+
+Not done: a `Stop` hook that refuses to end Claude's turn until the plan
+is saved. It can't tell whether the plan is behind, so it would nag on
+every turn that needed no update.
 
 ## Security
 

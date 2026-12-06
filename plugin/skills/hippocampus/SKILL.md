@@ -61,9 +61,20 @@ several repos and outside systems; list them in the plan).
 
 - Steps are checklist lines; the mark is the status: `[ ]` to do, `[>]`
   in progress, `[x]` done, `[!]` blocked, `[-]` dropped.
-- `plan_write` saves the whole plan. Pass the `session_id` from the
-  hippocampus session-start message, so the plan is shown again after a
-  summary. Save in the same turn a step changes or a decision is made.
+- `plan_write` creates a plan or rewrites it whole. Pass the `session_id`
+  from the hippocampus session-start message, so the plan is shown again
+  after a summary.
+- `plan_edit` swaps exact pieces of the plan's text, for small changes: a
+  step's mark, a step added or reworded, a decision noted.
+- Keep the saved plan matching what's actually happening. Work rarely
+  goes as planned, so update it before carrying on, not at the end,
+  whenever a step is added, split, reordered or dropped; the approach for a
+  step changes; you hit a blocker or something the plan didn't expect; you
+  learn something that changes later steps; or the user changes direction.
+  Tell the user in one line what changed.
+- While a session is attached to a plan, each of the user's messages comes
+  with a hippocampus line naming the plan and when it was last saved. Take
+  it as the cue to check the plan against the work.
 - When the user asks for the plan, call `plan_read` and show the result
   whole, not a summary.
 - If the session-start message offers a plan for this folder, ask the user

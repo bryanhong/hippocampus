@@ -25,6 +25,21 @@ FENCE = re.compile(r"^\s*(```|~~~)")
 INJECT_MAX = 9_500
 WARN_AT = 8_000
 MAX_BODY = 200_000
+# The per-turn reminder gets firmer every STALE_TURNS of the user's
+# messages without a save (docs/plans.md, "Keeping the plan current").
+STALE_TURNS = 5
+MAX_EDITS = 20
+
+# What counts as the plan changing. The session-start header and the
+# per-turn reminder use these; the server instructions, the plan_write and
+# plan_edit descriptions and the skill say the same in their own words.
+# Change them together, so Claude hears one rule everywhere.
+DRIFT = ("a step is added, split, reordered or dropped; the approach for a step changes; "
+         "you hit a blocker or something the plan didn't expect; you learn something that "
+         "changes later steps; or the user changes direction")
+KEEP_CURRENT = (f"Keep the saved plan matching what's actually happening: update it before "
+                f"carrying on, not at the end, whenever {DRIFT}. Use plan_edit for small changes "
+                f"and plan_write to restructure, and tell the user in one line what changed.")
 
 
 @dataclass
@@ -63,6 +78,27 @@ def parse(body: str) -> tuple[list[Step], list[str]]:
     if not steps and not problems:
         problems.append("the plan has no steps; write them as checklist lines, e.g. '- [ ] Do the thing'")
     return steps, problems
+
+
+def apply_edits(body: str, edits: list) -> tuple[str | None, str | None]:
+    """The body with each edit's old text swapped for its new text, in order,
+    or None and why not. Each old text must occur exactly once at that point."""
+    if not edits:
+        return None, "no edits given"
+    if len(edits) > MAX_EDITS:
+        return None, f"at most {MAX_EDITS} edits at once; use plan_write to rewrite more"
+    for n, e in enumerate(edits, 1):
+        old = e.get("old") if isinstance(e, dict) else None
+        new = e.get("new") if isinstance(e, dict) else None
+        if not isinstance(old, str) or not isinstance(new, str) or not old:
+            return None, f"edit {n}: give it a non-empty \"old\" and a \"new\" (empty to delete)"
+        found = body.count(old)
+        if found != 1:
+            why = "isn't in the plan" if not found else f"is in the plan {found} times; include more around it"
+            return None, (f"edit {n}: the old text {why}. Nothing was saved. Read the plan "
+                          f"(plan_read) and copy the text exactly.")
+        body = body.replace(old, new, 1)
+    return body, None
 
 
 def counts(steps: list[Step]) -> dict[str, int]:
@@ -104,9 +140,9 @@ def session_start(sid: str, attached: dict | None, hinted: list[dict], active: l
     """What the session-start hook prints for this session."""
     if attached:
         head = (f"hippocampus: this session (ID {sid}) is working on the project plan "
-                f"\"{attached['name']}\". It's saved in hippocampus: as steps change status or "
-                f"decisions are made, save the whole updated plan with plan_write in the same turn. "
-                f"When the user asks for the plan, show it with plan_read, in full.")
+                f"\"{attached['name']}\", saved in hippocampus. Mark a step in progress when you "
+                f"start it and done when it's finished. {KEEP_CURRENT} When the user asks for the "
+                f"plan, show it with plan_read, in full.")
         text = f"{head}\n\n{render(attached, when)}"
         if len(text) <= INJECT_MAX:
             return text
@@ -128,3 +164,21 @@ def session_start(sid: str, attached: dict | None, hinted: list[dict], active: l
     if not lines:
         lines.append(f"hippocampus: this session's ID is {sid} (plan_write and plan_use take it).")
     return "\n".join(lines)
+
+
+def turn(attached: dict, turns: int, when) -> str:
+    """The reminder the prompt hook prints on each of the user's messages,
+    for a session attached to a plan. turns is how many of the user's
+    messages (this one included) came since the plan was last saved."""
+    steps, _ = parse(attached["body"])
+    doing = [s.text for s in steps if s.status == "in progress"]
+    now = ("in progress: " + "; ".join(t if len(t) <= 100 else t[:97] + "..." for t in doing[:2])
+           + (f" and {len(doing) - 2} more" if len(doing) > 2 else "")) if doing else "no step is marked in progress"
+    ago = "" if turns <= 1 else f", {turns - 1} message{'s' if turns > 2 else ''} ago"
+    line = (f"hippocampus: this session is working on the plan \"{attached['name']}\" ({now}; "
+            f"last saved {when(attached['updated_at'])}{ago}).")
+    if turns > 1 and (turns - 1) % STALE_TURNS == 0:
+        return (f"{line} It hasn't been saved in {turns - 1} messages. Before replying, compare the plan "
+                f"with what's happened since and update it if it's behind (plan_edit for small changes); "
+                f"if it still matches, carry on without saying so.")
+    return f"{line} Update it before carrying on if {DRIFT}."

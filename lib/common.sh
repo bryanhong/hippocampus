@@ -48,7 +48,7 @@ compose() {
 # The plugin's tools Claude may use without asking, when the person
 # agrees at install. The other three (unindex_repo, plan_close,
 # plan_delete) remove things, so Claude Code keeps asking for those.
-ALLOWED_TOOLS="search exchanges list_repos index_repo plan_list plan_read plan_write plan_use"
+ALLOWED_TOOLS="search exchanges list_repos index_repo plan_list plan_read plan_write plan_edit plan_use"
 TOOL_PREFIX=mcp__plugin_hippocampus_hippocampus__
 claude_allow() {   # claude_allow add|remove|check: our rules in Claude Code's user settings
   # add and remove print what they changed (nothing if nothing needed to);

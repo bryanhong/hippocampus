@@ -72,11 +72,15 @@ checks() {
   fi
   # And that it offers the plan tools, with instructions saying when to use them.
   local tools; tools="$(mcp_tools "$url")"
-  if [[ "$tools" == *"project plans"*" plan_close plan_delete plan_list plan_read plan_use plan_write "* ]]; then
+  if [[ "$tools" == *"project plans"*"plan_edit for small changes"*" plan_close plan_delete plan_edit plan_list plan_read plan_use plan_write "* ]]; then
     pass "MCP offers the project plan tools and says when to use them"
   else
     fail "MCP doesn't offer the project plan tools, or its instructions don't mention plans" "Rerun ./install to rebuild the server."
   fi
+  # The prompt hook's endpoint: an unknown session gets nothing to print.
+  c="$(printf 'Authorization: Bearer %s\n' "$TOKEN" | code "$url/plans/turn?session_id=00000000-0000-0000-0000-000000000000" -H @-)"
+  [[ "$c" == 200 ]] && pass "the per-message plan reminder answers" \
+    || fail "the per-message plan reminder got HTTP $c" "Rerun ./install to rebuild the server."
 
   local emb; emb="$(embed_status)"
   case "$emb" in

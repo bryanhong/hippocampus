@@ -56,13 +56,23 @@ It also keeps project plans: one markdown plan per named project, which
 can span several repos and outside systems. When the user starts work with
 several steps or sessions ahead, offer to save a plan (plan_write). While
 working on a plan, mark a step in progress when you start it and done when
-it's finished, and record decisions and changes of course in the plan as
-they happen, in the same turn. When the user asks for the plan or how it's
-going, call plan_read and show the whole plan and its status report as
-returned, not a summary. If a session-start message names a plan that may
-match this work, ask before attaching to it (plan_use). Close a plan
-(plan_close) when the user says the project is finished, and ask before
-deleting one.
+it's finished, and record decisions in it as they're made.
+
+A plan is only useful if it matches the work, and work rarely goes as
+planned. Update the saved plan before carrying on, not at the end of the
+task, whenever a step is added, split, reordered or dropped; the approach
+for a step changes; you hit a blocker or something the plan didn't expect;
+you learn something that changes later steps; or the user changes
+direction. Use plan_edit for small changes and plan_write to restructure,
+and tell the user in one line what you changed. While a session is
+attached to a plan, each of the user's messages comes with a short
+hippocampus line naming it; treat that as the cue to check.
+
+When the user asks for the plan or how it's going, call plan_read and show
+the whole plan and its status report as returned, not a summary. If a
+session-start message names a plan that may match this work, ask before
+attaching to it (plan_use). Close a plan (plan_close) when the user says
+the project is finished, and ask before deleting one.
 """
 
 
@@ -562,6 +572,33 @@ def build_server(cfg: Config) -> FastMCP:
         hinted = [p for p in active if cwd and any(cwd == f or cwd.startswith(f + "/") for f in p["folders"])]
         return JSONResponse({"text": P.session_start(sid, attached, hinted, active, when)})
 
+    # Session ID -> (the plan's updated_at when last counted, how many of the
+    # user's messages since then). In memory: a restart only resets the count.
+    turns: dict[str, tuple[datetime, int]] = {}
+
+    @mcp.custom_route("/plans/turn", methods=["GET"])
+    async def plans_turn(request: Request) -> JSONResponse:
+        """For the prompt hook (needs the token), on each of the user's
+        messages: ?session_id=. Returns {"text": ...}: one line naming the
+        session's plan and how long since it was saved, or "" when the
+        session isn't attached to one."""
+        await ready()
+        sid = request.query_params.get("session_id", "")
+        if not SESSION_ID.match(sid):
+            return JSONResponse({"error": "bad session id"}, status_code=400)
+        attached = await db.session_plan(sid)
+        if attached is None:
+            turns.pop(sid, None)
+            return JSONResponse({"text": ""})
+        saved, n = turns.get(sid, (attached["updated_at"], 0))
+        n = n + 1 if saved == attached["updated_at"] else 1
+        turns.pop(sid, None)   # re-insert, so the oldest entries are the least recently heard from
+        turns[sid] = (attached["updated_at"], n)
+        if len(turns) > 1000:   # forget the sessions not heard from longest
+            for old in list(turns)[:200]:
+                del turns[old]
+        return JSONResponse({"text": P.turn(attached, n, when)})
+
     @mcp.tool
     async def plan_list() -> list[dict]:
         """List the user's project plans: active ones, then recently finished.
@@ -595,11 +632,16 @@ def build_server(cfg: Config) -> FastMCP:
     @mcp.tool
     async def plan_write(name: str, body: str, title: str | None = None,
                          folders: list[str] | None = None, session_id: str | None = None) -> dict:
-        """Create or replace a project's plan. Send the whole plan each time.
+        """Create a project's plan, or replace it. Send the whole plan.
 
-        Use it whenever a step changes status or a decision is made, in the
-        same turn, so the saved plan is never behind the work. Read the
-        plan first (plan_read) if your copy may be stale.
+        Use it to create a plan or restructure one; for a small change
+        (a step's mark, one step added or reworded, a decision noted) use
+        plan_edit. Keep the saved plan matching the work: update it before
+        carrying on whenever a step is added, split, reordered or dropped,
+        the approach changes, you hit a blocker or something unexpected,
+        you learn something that changes later steps, or the user changes
+        direction. Read the plan first (plan_read) if your copy may be
+        stale.
 
         The body is markdown: the goal, what the project touches (repos,
         tickets, pages, dashboards), phases as headings, and steps as
@@ -654,6 +696,55 @@ def build_server(cfg: Config) -> FastMCP:
         if created and not session_id:
             out["note"] = ("not attached to this session; pass session_id (from the session-start message) "
                            "or call plan_use, so the plan comes back after a summary")
+        return out
+
+    @mcp.tool
+    async def plan_edit(name: str, edits: list[dict], session_id: str | None = None) -> dict:
+        """Change part of a saved plan without resending it: each edit swaps
+        one exact piece of the plan's text for new text.
+
+        Use it for small changes, as soon as they happen: a step's mark
+        ("- [>] Build the importer" to "- [x] Build the importer"), a step
+        added after another, a step reworded or dropped with the reason, a
+        decision or a finding noted. Keep the saved plan matching the work:
+        update it before carrying on whenever a step is added, split,
+        reordered or dropped, the approach changes, you hit a blocker or
+        something unexpected, you learn something that changes later steps,
+        or the user changes direction. Use plan_write to restructure.
+
+        Args:
+            name: the plan's name.
+            edits: in order, each {"old": text copied exactly from the plan,
+                found there exactly once, "new": what replaces it (empty to
+                delete)}. All apply or none do.
+            session_id: this session's ID, from the hippocampus
+                session-start message, to attach the session to the plan.
+        """
+        await ready()
+        if session_id and not SESSION_ID.match(session_id):
+            return {"ok": False, "error": "session_id isn't a session ID; it's in the session-start message"}
+
+        def change(body: str) -> tuple[str | None, str | None]:
+            new, err = P.apply_edits(body, edits)
+            if err:
+                return None, err
+            if len(new) > P.MAX_BODY:
+                return None, f"the plan would be {len(new):,} characters; the limit is {P.MAX_BODY:,}"
+            _, problems = P.parse(new)
+            return (None, "not saved: " + "; ".join(problems)) if problems else (new, None)
+
+        p, err = await db.edit_plan(name, change, session_id)
+        if err:
+            return {"ok": False, "error": err}
+        if p is None:
+            return {"ok": True, "result": "unchanged", "name": name}
+        await index_plan(p)
+        steps, _ = P.parse(p["body"])
+        out = {"ok": True, "result": "saved", "name": name, "steps": P.counts(steps),
+               "characters": len(p["body"]), "attached": bool(session_id)}
+        if len(p["body"]) > P.WARN_AT:
+            out["warning"] = (f"the plan is {len(p['body']):,} characters; past about 9,000 the session start "
+                              "shows only its status report. Consider moving finished detail out.")
         return out
 
     @mcp.tool

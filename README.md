@@ -20,7 +20,7 @@ shared.
 
 <br clear="left">
 
-![One computer, three tiers. Claude Code loads the hippocampus plugin (MCP tools including project plans, server instructions, a session-start hook that also shows the session its plan, a session-end nudge) and talks to the server over MCP. Docker runs the collector, the server on 127.0.0.1 and ollama (or the Ollama app); the server stores text, embeddings and plans in postgres and whole transcripts in the archive volume. The collector reads your files read-only: ~/.claude, memory folders outside it, and the repo folders you chose.](docs/overview.svg)
+![One computer, three tiers. Claude Code loads the hippocampus plugin (MCP tools including project plans, server instructions, a session-start hook that also shows the session its plan, a per-message plan reminder, a session-end nudge) and talks to the server over MCP. Docker runs the collector, the server on 127.0.0.1 and ollama (or the Ollama app); the server stores text, embeddings and plans in postgres and whole transcripts in the archive volume. The collector reads your files read-only: ~/.claude, memory folders outside it, and the repo folders you chose.](docs/overview.svg)
 
 ## Contents
 
@@ -135,6 +135,7 @@ we decide about retries in the alpha service".
 | `plan_list` | nothing | Active project plans, then recently finished ones |
 | `plan_read` | a plan's name; optional `open_first` | The whole plan, then every step's status |
 | `plan_write` | `name`, the whole `body`; `title` for a new plan; optional `folders`, `session_id` | Creates or replaces the plan |
+| `plan_edit` | `name`, `edits` (each an exact `old` text and its `new` text); optional `session_id` | Changes part of the plan without resending it |
 | `plan_use` | `name`, `session_id` | Attaches the session to the plan |
 | `plan_close` | `name`, a closing `note` | Marks it finished; it stays searchable |
 | `plan_delete` | `name` | Deletes it and its history |
@@ -162,8 +163,16 @@ ask for it ("save a plan for this").
   lists what it touches.
 * It's one markdown document. Steps are checklist lines, and the mark is
   the step's status: `[ ]` to do, `[>]` in progress, `[x]` done, `[!]`
-  blocked, `[-]` dropped. Claude updates it as steps change and decisions
-  are made, and every earlier version is kept.
+  blocked, `[-]` dropped. Every earlier version is kept.
+* Claude keeps it matching the work, not only the step marks: when a step
+  is added, split or dropped, the approach changes, something unexpected
+  or blocking turns up, or you change direction, Claude updates the plan
+  before carrying on (small changes with `plan_edit`) and says in one line
+  what changed.
+* While a session is attached to a plan, the plugin's prompt hook adds one
+  line to each of your messages, for Claude only: the plan's name, the
+  step in progress and when it was last saved. After five of your messages
+  without a save it asks Claude to check the plan against what's happened.
 * A session working on a plan is attached to it. The plugin's
   session-start hook then shows the whole plan to that session again when
   it's resumed and right after it's summarized. A new session started in
@@ -340,7 +349,8 @@ ranks well on either comes back. One result per item, at most 25.
 * Every request except `/health`, `/sync` and `/repos/check` (whether
   one given repo is indexed, for the session-start hook) needs the token, which
   `./install` generates and hands to the plugin. You never type or see it.
-  The session-start hook sends it too, to fetch the session's plan.
+  The session-start and prompt hooks send it too, to fetch the session's
+  plan.
 * Requests from web pages are refused (any `Origin` header, or a `Host`
   that isn't `localhost`), so a malicious page in your browser can't read
   your history through `localhost`, even with DNS rebinding.
@@ -394,7 +404,7 @@ logs server` (requests, refusals, embedding errors).
 | `src/hippocampus/collector.py` | Reads `~/.claude` and the indexed repos, sends what changed |
 | `src/hippocampus/repos.py` | Which repos can be indexed, and finding one from a path or name |
 | `src/hippocampus/docs.py` | Splits Markdown and HTML into sections |
-| `src/hippocampus/plans.py` | Project plans: step marks, the status report, what the session-start hook shows |
+| `src/hippocampus/plans.py` | Project plans: step marks, edits, the status report, what the session-start and prompt hooks show |
 | `src/hippocampus/db.py` | Postgres schema, storing, search, plans |
 | `src/hippocampus/text.py` | Redaction and splitting long text |
 | `src/hippocampus/auth.py` | Token, `Host` and `Origin` checks |
