@@ -413,3 +413,7 @@ logs server` (requests, refusals, embedding errors).
 
 Dependencies are locked in `uv.lock`; `requirements.txt` is its export
 (`uv export --frozen --no-hashes --no-dev --no-emit-project -o requirements.txt`).
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
