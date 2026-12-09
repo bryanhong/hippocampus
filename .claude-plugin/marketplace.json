@@ -5,7 +5,7 @@
     {
       "name": "hippocampus",
       "source": "./plugin",
-      "description": "Search your past Claude Code conversations, memory and repo docs, kept on your own computer"
+      "description": "Search your past Claude Code conversations, memory and repo docs, and keep project plans, on your own computer"
     }
   ]
 }
