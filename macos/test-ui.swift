@@ -1,0 +1,300 @@
+// Drives the built Mac app through its windows and checks what it shows
+// and what it saves. Run after macos/bundle:
+//
+//   swift macos/test-ui.swift [--keep]
+//
+// It quits a running hippocampus app first (they'd share ports), then runs
+// one against throwaway everything: data in Application Support's
+// hippocampus-uitest, and Claude Code's config, ~/.config and the folders
+// it reads all under /tmp/hippocampus-uitest. The real Claude Code
+// setup, Login Items and data aren't touched (Start at Login is switched
+// off before Set Up). The model is linked from an existing install
+// (HIPPOCAMPUS_TEST_MODELS, default hippocampus-test's) so it isn't
+// downloaded again. --keep leaves the test data for a look afterwards.
+//
+// It uses the accessibility API (the Terminal running it needs
+// Accessibility permission) and the controls' accessibility identifiers.
+// It never takes screenshots.
+import AppKit
+import ApplicationServices
+
+// MARK: setup
+
+let fm = FileManager.default
+let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+let app = repo.appending(path: "macos/build/Hippocampus.app")
+let bundleID = "io.github.bryanhong.hippocampus"
+let tmp = URL(fileURLWithPath: "/tmp/hippocampus-uitest")
+let support = fm.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
+let root = support.appending(path: "hippocampus-uitest")
+let keep = CommandLine.arguments.contains("--keep")
+
+var failures = 0
+func check(_ ok: Bool, _ what: String) {
+    print(ok ? "  ok    \(what)" : "  FAIL  \(what)")
+    if !ok { failures += 1 }
+}
+func step(_ s: String) { print("\n\(s)") }
+func sleep(_ s: Double) { Thread.sleep(forTimeInterval: s) }
+func wait(_ timeout: Double, _ cond: () -> Bool) -> Bool {
+    let end = Date().addingTimeInterval(timeout)
+    while Date() < end {
+        if cond() { return true }
+        sleep(0.25)
+    }
+    return cond()
+}
+
+@discardableResult
+func sh(_ args: [String], env: [String: String] = [:], input: String? = nil) -> (Int32, String) {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    p.arguments = args
+    p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 }
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = out
+    let inp = Pipe()
+    p.standardInput = inp
+    try! p.run()
+    if let input { inp.fileHandleForWriting.write(Data(input.utf8)) }
+    try? inp.fileHandleForWriting.close()
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+guard AXIsProcessTrusted() else {
+    print("This needs Accessibility permission for the app running it (System Settings > Privacy & Security > Accessibility).")
+    exit(2)
+}
+guard fm.fileExists(atPath: app.path) else {
+    print("Build the app first: macos/bundle")
+    exit(2)
+}
+
+func running() -> [NSRunningApplication] { NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) }
+func leftovers() -> Int {
+    let (_, out) = sh(["pgrep", "-f", "hippocampus-uitest|MacOS/Hippocampus"])
+    return out.split(separator: "\n").count
+}
+
+if !running().isEmpty {
+    print("Quitting the running hippocampus app (it would share ports with the test).")
+    running().forEach { $0.terminate() }
+    _ = wait(20) { running().isEmpty }
+}
+
+try? fm.removeItem(at: tmp)
+try? fm.removeItem(at: root)
+let claudeDir = tmp.appending(path: "claude"), claudeConfig = tmp.appending(path: "claude-config")
+let xdg = tmp.appending(path: "xdg"), repos = tmp.appending(path: "repos")
+let alpha = repos.appending(path: "alpha-repo")
+for d in [claudeDir.appending(path: "projects"), claudeConfig, xdg, alpha, root] {
+    try fm.createDirectory(at: d, withIntermediateDirectories: true)
+}
+try "# Alpha\n\nThe alpha repo describes how the night ferry loads bicycles.\n".write(
+    to: alpha.appending(path: "README.md"), atomically: true, encoding: .utf8)
+sh(["git", "-C", alpha.path, "init", "-q"])
+sh(["git", "-C", alpha.path, "add", "README.md"])
+sh(["git", "-C", alpha.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "Add README"])
+let models = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HIPPOCAMPUS_TEST_MODELS"]
+                 ?? support.appending(path: "hippocampus-test/models").path)
+if fm.fileExists(atPath: models.path) {
+    try fm.createSymbolicLink(at: root.appending(path: "models"), withDestinationURL: models)
+} else {
+    print("No model to link (\(models.path)); first run will download it.")
+}
+
+let env: [String: String] = [
+    "HIPPOCAMPUS_DATA_NAME": "hippocampus-uitest",
+    "HIPPOCAMPUS_CLAUDE_DIR": claudeDir.path,
+    "CLAUDE_CONFIG_DIR": claudeConfig.path,
+    "XDG_CONFIG_HOME": xdg.path,
+    "HIPPOCAMPUS_UITEST_PICK": repos.path,
+]
+
+func launch() -> pid_t? {
+    var args = ["open", "-n"]
+    for (k, v) in env.sorted(by: { $0.key < $1.key }) { args += ["--env", "\(k)=\(v)"] }
+    sh(args + [app.path])
+    _ = wait(15) { !running().isEmpty }
+    return running().first?.processIdentifier
+}
+
+// MARK: accessibility
+
+func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    var v: AnyObject?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+}
+func children(_ e: AXUIElement) -> [AXUIElement] { attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+func all(_ e: AXUIElement, depth: Int = 0) -> [AXUIElement] {
+    depth > 30 ? [] : [e] + children(e).flatMap { all($0, depth: depth + 1) }
+}
+func ident(_ e: AXUIElement) -> String? { attr(e, kAXIdentifierAttribute) as? String }
+func title(_ e: AXUIElement) -> String? { attr(e, kAXTitleAttribute) as? String }
+func role(_ e: AXUIElement) -> String? { attr(e, kAXRoleAttribute) as? String }
+func press(_ e: AXUIElement) { AXUIElementPerformAction(e, kAXPressAction as CFString) }
+
+var pid: pid_t = 0
+var axApp: AXUIElement { AXUIElementCreateApplication(pid) }
+func windows() -> [AXUIElement] { attr(axApp, kAXWindowsAttribute) as? [AXUIElement] ?? [] }
+func window(_ name: String) -> AXUIElement? { windows().first { title($0) == name } }
+func find(_ id: String, in w: AXUIElement? = nil) -> AXUIElement? {
+    (w.map { [$0] } ?? windows()).flatMap { all($0) }.first { ident($0) == id }
+}
+func texts(_ w: AXUIElement) -> [String] {
+    all(w).filter { role($0) == "AXStaticText" }.compactMap { attr($0, kAXValueAttribute) as? String }
+}
+func button(_ name: String) -> AXUIElement? {
+    windows().flatMap { all($0) }.first { role($0) == "AXButton" && title($0) == name }
+}
+func label(_ id: String) -> String? {
+    guard let e = find(id) else { return nil }
+    return (attr(e, kAXTitleAttribute) as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ?? all(e).compactMap { attr($0, kAXValueAttribute) as? String }.first
+        ?? attr(e, kAXDescriptionAttribute) as? String
+}
+func isOn(_ id: String) -> Bool { (find(id).flatMap { attr($0, kAXValueAttribute) } as? NSNumber)?.boolValue ?? false }
+func enabled(_ id: String) -> Bool { (find(id).flatMap { attr($0, kAXEnabledAttribute) } as? Bool) ?? false }
+
+/// The menu-bar menu's item titles, or presses the one named `press`.
+func menu(press item: String? = nil) -> [String] {
+    guard let bar = attr(axApp, "AXExtrasMenuBar") as AnyObject?, CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
+    let extras = children(bar as! AXUIElement)
+    guard let status = extras.first else { return [] }
+    press(status)
+    sleep(0.5)
+    let items = all(status).filter { role($0) == "AXMenuItem" }
+    let names = items.compactMap(title)
+    if let item, let e = items.first(where: { title($0) == item }) {
+        press(e)
+    } else {
+        AXUIElementPerformAction(status, kAXCancelAction as CFString)
+        if let m = children(status).first { AXUIElementPerformAction(m, kAXCancelAction as CFString) }
+    }
+    sleep(0.3)
+    return names
+}
+
+/// The frontmost ordinary on-screen window's owner.
+func frontOwner() -> pid_t? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.first { ($0[kCGWindowLayer as String] as? Int) == 0 }?[kCGWindowOwnerPID as String] as? pid_t
+}
+
+func json(_ url: URL) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:]
+}
+func api(_ method: String, _ path: String, _ body: [String: Any]? = nil) -> [String: Any] {
+    let token = (try? String(contentsOf: root.appending(path: "token"), encoding: .utf8)) ?? ""
+    var args = ["curl", "-s", "-m", "10", "-X", method, "-H", "@-"]
+    if let body {
+        args += ["-H", "Content-Type: application/json", "-d",
+                 String(decoding: try! JSONSerialization.data(withJSONObject: body), as: UTF8.self)]
+    }
+    let (_, out) = sh(args + ["http://127.0.0.1:18765\(path)"], input: "Authorization: Bearer \(token)\n")
+    return (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any] ?? [:]
+}
+func indexed() -> [[String: Any]] { api("GET", "/repos")["indexed"] as? [[String: Any]] ?? [] }
+func rules() -> Int {
+    let s = json(claudeConfig.appending(path: "settings.json"))
+    return ((s["permissions"] as? [String: Any])?["allow"] as? [String] ?? [])
+        .filter { $0.hasPrefix("mcp__plugin_hippocampus_hippocampus__") }.count
+}
+func setupChoices() -> [String: Any] { json(root.appending(path: "setup.json")) }
+
+// MARK: the test
+
+step("First run")
+guard let p = launch() else { print("  FAIL  the app didn't start"); exit(1) }
+pid = p
+check(wait(20) { window("Set Up hippocampus") != nil }, "the setup window opens on first launch")
+check(wait(60) { enabled("firstrun.setUp") }, "the checks pass and Set Up is enabled")
+if let add = find("folder.add") { press(add) }
+check(wait(5) { find("folder.remove.repos") != nil }, "Add Folder adds the folder")
+if isOn("firstrun.startAtLogin"), let t = find("firstrun.startAtLogin") { press(t) }
+check(wait(3) { !isOn("firstrun.startAtLogin") }, "Start at Login switched off (keeps the real Login Items as they are)")
+check(isOn("firstrun.allowTools"), "everyday tools allowed by default")
+if let b = find("firstrun.setUp") { press(b) }
+let finished = wait(300) { find("firstrun.done") != nil || find("firstrun.error") != nil }
+check(finished && find("firstrun.done") != nil, "Set Up finishes" + (label("firstrun.error").map { ": \($0)" } ?? ""))
+let choices = setupChoices()
+check(choices["done"] as? Bool == true, "setup.json says done")
+check((choices["folders"] as? [String]) == [repos.path], "setup.json has the folder")
+let (_, plugins) = sh(["claude", "plugin", "list"], env: ["CLAUDE_CONFIG_DIR": claudeConfig.path])
+check(plugins.contains("hippocampus@hippocampus"), "the plugin is installed in the test Claude config")
+check(rules() == 9, "9 tool permission rules in the test Claude config")
+let conf = (try? String(contentsOf: xdg.appending(path: "hippocampus/config"), encoding: .utf8)) ?? ""
+check(conf.contains("APP=1") && conf.contains("URL=http://127.0.0.1:18765"), "the hooks' config says the app runs the server")
+if let d = find("firstrun.done") { press(d) }
+check(wait(5) { window("Set Up hippocampus") == nil }, "Done closes the setup window")
+
+step("Menu")
+var items: [String] = []
+_ = wait(30) { items = menu(); return items.contains("hippocampus is running") }
+check(items.contains("hippocampus is running"), "the menu says it's running")
+check(items.contains("Settings…") && items.contains("Quit hippocampus"), "the menu has Settings… and Quit")
+sh(["open", "-a", "Finder"])
+sleep(0.5)
+_ = menu(press: "Settings…")
+check(wait(3) { window("hippocampus Settings") != nil }, "Settings… opens Settings on the first click")
+check(wait(2) { frontOwner() == pid }, "the Settings window is in front of other apps")
+
+step("Settings")
+check(!wait(1.5) { find("settings.message") != nil }, "no message when Settings opens")
+_ = api("POST", "/repos/add", ["path": alpha.path])
+check(wait(60) { indexed().first.map { ($0["sections"] as? Int ?? 0) > 0 } ?? false }, "alpha-repo indexed (through the server)")
+if let r = find("folder.remove.repos") { press(r) }
+check(wait(5) { button("Keep in Index") != nil }, "removing a folder with an indexed repo asks")
+if let k = button("Keep in Index") { press(k) }
+check(wait(5) { label("settings.message")?.contains("Kept 1 repo") ?? false }, "Keep in Index says what it kept")
+check((setupChoices()["folders"] as? [String])?.isEmpty ?? false, "the folder is gone from setup.json")
+check((indexed().first?["status"] as? String)?.hasPrefix("kept") ?? false, "the repo is kept in the index, not updated")
+check(wait(8) { find("settings.message") == nil }, "the message fades")
+if let a = find("folder.add") { press(a) }
+check(wait(5) { label("settings.message") == "Folders saved." }, "adding the folder back says Folders saved.")
+check(wait(10) { (indexed().first?["status"] as? String) == "indexed" }, "the repo is reachable again")
+if let r = find("folder.remove.repos") { press(r) }
+check(wait(5) { button("Remove from Index") != nil }, "removing it again asks again")
+if let rm = button("Remove from Index") { press(rm) }
+check(wait(5) { label("settings.message")?.contains("Removed 1 repo") ?? false }, "Remove from Index says what it removed")
+check(wait(5) { indexed().isEmpty }, "the repo is out of the index")
+check(fm.fileExists(atPath: alpha.appending(path: "README.md").path), "the repo's files are untouched")
+if let t = find("settings.allowTools") { press(t) }
+check(wait(5) { rules() == 0 }, "turning off the everyday tools removes the rules")
+if let t = find("settings.allowTools") { press(t) }
+check(wait(5) { rules() == 9 }, "turning them on adds them back")
+if let w = window("hippocampus Settings"), let close = attr(w, kAXCloseButtonAttribute) {
+    press(close as! AXUIElement)
+}
+check(wait(3) { window("hippocampus Settings") == nil }, "Settings closes")
+_ = menu(press: "Settings…")
+check(wait(3) { window("hippocampus Settings") != nil }, "Settings reopens")
+check(!wait(1.5) { find("settings.message") != nil }, "no message when it reopens")
+if let b = find("settings.setUpAgain") { press(b) }
+check(wait(60) { label("settings.message")?.contains("Start a new Claude Code session") ?? false },
+      "Set Up Claude Code Again works")
+
+step("Reopening and quitting")
+sh(["open", app.path])
+check(wait(5) { window("hippocampus") != nil }, "opening the app again shows the status window")
+_ = menu(press: "Quit hippocampus")
+check(wait(20) { running().isEmpty }, "Quit quits")
+check(wait(10) { leftovers() == 0 }, "nothing left running (Postgres, server, collector)")
+
+step("Second launch")
+if let p2 = launch() { pid = p2 }
+check(!wait(4) { window("Set Up hippocampus") != nil }, "no setup window once set up")
+check(wait(30) { menu().contains("hippocampus is running") }, "it starts on its own")
+_ = menu(press: "Quit hippocampus")
+_ = wait(20) { running().isEmpty }
+check(wait(10) { leftovers() == 0 }, "quits cleanly again")
+
+if !keep {
+    try? fm.removeItem(at: root)
+    try? fm.removeItem(at: tmp)
+}
+print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")
+exit(failures == 0 ? 0 : 1)

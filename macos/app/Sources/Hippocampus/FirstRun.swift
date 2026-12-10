@@ -68,7 +68,7 @@ struct FirstRunView: View {
                     if let d = c.dockerInstall {
                         check(false, "hippocampus is already installed here with Docker (\(shortPath(d))). Moving it into the app comes in a later version; keep using that one until then.")
                     }
-                    Button("Check Again") { refreshChecks() }
+                    Button("Check Again") { refreshChecks() }.accessibilityIdentifier("firstrun.checkAgain")
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -90,7 +90,9 @@ struct FirstRunView: View {
 
         Toggle("Let Claude use the everyday hippocampus tools without asking (searching, reading past conversations, listing and indexing repos, reading and updating plans). Removing a repo and closing or deleting a plan still ask.", isOn: $allowTools)
             .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("firstrun.allowTools")
         Toggle("Start hippocampus when you log in", isOn: $startAtLogin)
+            .accessibilityIdentifier("firstrun.startAtLogin")
 
         Text("The first start fetches the 600 MB search model, or uses Ollama's copy if this Mac has one.")
             .font(.callout).foregroundStyle(.secondary)
@@ -99,6 +101,7 @@ struct FirstRunView: View {
             Spacer()
             Button("Set Up") { setUp() }
                 .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("firstrun.setUp")
                 .disabled(!ready)
         }
     }
@@ -118,6 +121,7 @@ struct FirstRunView: View {
             if let error {
                 Label(error, systemImage: "xmark.octagon").foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("firstrun.error")
                 HStack {
                     Button("Open Logs") { model.openLogs() }
                     Button("Back") { working = false; self.error = nil; log = [] }
@@ -151,6 +155,7 @@ struct FirstRunView: View {
         HStack {
             Spacer()
             Button("Done") { FirstRunWindow.close() }.keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("firstrun.done")
         }
     }
 
@@ -213,15 +218,22 @@ struct FolderList: View {
                 Text(shortPath(f))
                 Spacer()
                 Button("Remove") { folders.removeAll { $0 == f } }
+                    .accessibilityIdentifier("folder.remove." + URL(fileURLWithPath: f).lastPathComponent)
             }
         }
         if folders.isEmpty {
             Text("No folders yet.").foregroundStyle(.secondary)
         }
-        Button("Add Folder…") { add() }
+        Button("Add Folder…") { add() }.accessibilityIdentifier("folder.add")
     }
 
     private func add() {
+        // For macos/test-ui: the folders to "pick", one per line, instead of
+        // the open panel (a system dialog a test can't drive reliably).
+        if let picks = ProcessInfo.processInfo.environment["HIPPOCAMPUS_UITEST_PICK"] {
+            for p in picks.split(separator: "\n").map(String.init) where !folders.contains(p) { folders.append(p) }
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

@@ -47,8 +47,10 @@ struct SettingsView: View {
             }
 
             Toggle("Let Claude use the everyday hippocampus tools without asking", isOn: $allowTools)
+                .accessibilityIdentifier("settings.allowTools")
             Toggle("Start hippocampus when you log in",
                    isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
+                .accessibilityIdentifier("settings.startAtLogin")
             if let p = login.problem { Text(p).foregroundStyle(.red) }
 
             GroupBox("Claude Code") {
@@ -57,6 +59,7 @@ struct SettingsView: View {
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Set Up Claude Code Again") { setUpAgain() }.disabled(working)
+                        .accessibilityIdentifier("settings.setUpAgain")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(4)
@@ -74,6 +77,7 @@ struct SettingsView: View {
                 Label(message, systemImage: failed ? "xmark.octagon.fill" : "checkmark.circle.fill")
                     .foregroundStyle(failed ? Color.red : Color.green)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("settings.message")
             }
         }
         .padding(24)
@@ -84,13 +88,15 @@ struct SettingsView: View {
             allowTools = c.allowTools
             loaded = true
         }
+        // Loading the saved values in onAppear also fires these; only a
+        // value that differs from what's saved is a change.
         .onChange(of: folders) { old, new in
-            guard loaded else { return }
+            guard loaded, new != model.setup.load().folders else { return }
             let removed = old.filter { !new.contains($0) }
             Task { await save(new, removed: removed) }
         }
         .onChange(of: allowTools) { _, on in
-            guard loaded else { return }
+            guard loaded, on != model.setup.load().allowTools else { return }
             working = true
             Task {
                 do {
