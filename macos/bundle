@@ -8,7 +8,16 @@
 #                                     Development (runs here only)
 #   SIGN_IDENTITY="..." macos/bundle  sign with that identity
 #   SIGN_IDENTITY=- macos/bundle      sign ad hoc
+#   macos/bundle --notarize           also send it to Apple's notary
+#                                     service and staple the ticket, so
+#                                     it opens on any Mac after a download.
+#                                     Needs a Developer ID and a saved
+#                                     notarytool login (NOTARY_PROFILE,
+#                                     default hippocampus-notary).
 set -eu
+
+notarize=0
+[ "${1:-}" = "--notarize" ] && notarize=1
 
 here=$(cd "$(dirname "$0")" && pwd)
 build="$here/build"
@@ -61,3 +70,19 @@ done
 codesign -f -s "$SIGN_IDENTITY" -o runtime $ts -i "$id" "$app" 2>&1 | grep -v "replacing existing signature" || true
 codesign --verify --deep --strict "$app"
 echo "built $app ($(du -sh "$app" | cut -f1)), signed by: $SIGN_IDENTITY"
+
+[ "$notarize" = 1 ] || exit 0
+[ -n "$ts" ] || { echo "notarizing needs a Developer ID Application identity" >&2; exit 1; }
+zip="$build/Hippocampus-notarize.zip"
+rm -f "$zip"
+ditto -c -k --keepParent "$app" "$zip"
+result=$(xcrun notarytool submit "$zip" --keychain-profile "${NOTARY_PROFILE:-hippocampus-notary}" --wait 2>&1)
+echo "$result" | grep -E "id:|status:" | sort -u
+if ! echo "$result" | grep -q "status: Accepted"; then
+  sub=$(echo "$result" | sed -n 's/^ *id: //p' | head -1)
+  [ -n "$sub" ] && xcrun notarytool log "$sub" --keychain-profile "${NOTARY_PROFILE:-hippocampus-notary}" >&2
+  exit 1
+fi
+rm -f "$zip"
+xcrun stapler staple -q "$app"
+echo "notarized and stapled"
