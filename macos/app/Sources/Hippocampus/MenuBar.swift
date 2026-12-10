@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 /// The app as people see it: an item in the menu bar, no Dock icon
@@ -36,10 +37,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { Self.model.stopNow() }
     }
+
+    /// Opening the app again (from Finder or Spotlight) while it runs shows
+    /// a status window: a full menu bar can hide the icon, and this is the
+    /// way back to it.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated { StatusWindow.show() }
+        return false
+    }
+}
+
+/// The menu's contents in a small window.
+@MainActor
+enum StatusWindow {
+    private static var window: NSWindow?
+
+    static func show() {
+        if window == nil {
+            let view = VStack(alignment: .leading, spacing: 8) {
+                MenuContent(model: AppDelegate.model)
+            }
+            .padding(20)
+            .frame(minWidth: 340, alignment: .leading)
+            let w = NSWindow(contentViewController: NSHostingController(rootView: view))
+            w.title = "hippocampus"
+            w.styleMask = [.titled, .closable]
+            w.isReleasedWhenClosed = false
+            window = w
+        }
+        window?.center()
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Start at Login, through macOS's own login items (System Settings >
+/// General > Login Items lists it), so the user can see and change it.
+@MainActor
+final class LoginItem: ObservableObject {
+    @Published private(set) var enabled = SMAppService.mainApp.status == .enabled
+    @Published private(set) var problem: String?
+
+    var needsApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
+
+    func set(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            problem = nil
+        } catch {
+            problem = "\(error.localizedDescription)"
+        }
+        enabled = SMAppService.mainApp.status == .enabled
+        if needsApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
 }
 
 struct MenuContent: View {
     @ObservedObject var model: AppModel
+    @StateObject private var login = LoginItem()
 
     var body: some View {
         Text(headline)
@@ -66,6 +121,10 @@ struct MenuContent: View {
                 .disabled(model.isBusy)
         }
         Button("Open Logs") { model.openLogs() }
+        Toggle("Start at Login", isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
+        if let problem = login.problem {
+            Text("Couldn't change Start at Login: \(problem)")
+        }
         Divider()
         Button("Quit hippocampus") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
