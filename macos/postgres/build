@@ -1,0 +1,115 @@
+#!/bin/sh
+# Builds Postgres and pgvector for the Mac app, into macos/build/postgres
+# (bin, lib, share). The app copies that folder into its bundle. Postgres
+# finds its lib and share folders relative to its own binaries, so the
+# folder works wherever it ends up; this script points the libpq
+# references at @rpath so the dynamic linker does too.
+#
+# Needs Xcode's command-line tools. Downloads go to macos/build/src. The
+# build itself runs in a temporary folder, because Postgres's extension
+# build (PGXS) breaks on a path with a space in it.
+set -eu
+
+PG_VERSION=16.16
+PG_SHA256=9d5cd8633043b75740d5d59749c6b7365e6aeb53c47098b1a5e80bb18f87881a
+PGVECTOR_VERSION=0.8.7
+PGVECTOR_SHA256=cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
+
+# The oldest macOS the app supports.
+export MACOSX_DEPLOYMENT_TARGET=14.0
+
+here=$(cd "$(dirname "$0")" && pwd)
+build="$here/../build"
+src="$build/src"
+final="$build/postgres"
+work=$(mktemp -d /tmp/hippocampus-pg.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+# A prefix without "postgres" in it gives the usual layout: modules in
+# lib/postgresql, data files in share/postgresql.
+out="$work/pg"
+jobs=$(sysctl -n hw.ncpu)
+mkdir -p "$src"
+
+fetch() {  # url file sha256
+  [ -f "$src/$2" ] || curl -fL --retry 3 -o "$src/$2" "$1"
+  got=$(shasum -a 256 "$src/$2" | cut -d' ' -f1)
+  if [ -n "$3" ] && [ "$got" != "$3" ]; then
+    echo "$2: checksum $got, expected $3" >&2
+    exit 1
+  fi
+  [ -n "$3" ] || echo "$2: sha256 $got (pin it in this script)"
+}
+
+fetch "https://ftp.postgresql.org/pub/source/v$PG_VERSION/postgresql-$PG_VERSION.tar.bz2" \
+  "postgresql-$PG_VERSION.tar.bz2" "$PG_SHA256"
+fetch "https://github.com/pgvector/pgvector/archive/refs/tags/v$PGVECTOR_VERSION.tar.gz" \
+  "pgvector-$PGVECTOR_VERSION.tar.gz" "$PGVECTOR_SHA256"
+
+tar -xjf "$src/postgresql-$PG_VERSION.tar.bz2" -C "$work"
+tar -xzf "$src/pgvector-$PGVECTOR_VERSION.tar.gz" -C "$work"
+
+# No ICU, readline or OpenSSL: the server only listens on a socket in its
+# own folder, and full-text search uses Postgres's built-in English parser.
+cd "$work/postgresql-$PG_VERSION"
+./configure --prefix="$out" --without-icu --without-readline --without-openssl \
+  --with-system-tzdata=/usr/share/zoneinfo >/dev/null
+make -j"$jobs" >/dev/null
+make install >/dev/null
+
+# OPTFLAGS='' keeps pgvector from tuning for this Mac's CPU only.
+cd "$work/pgvector-$PGVECTOR_VERSION"
+make -j"$jobs" PG_CONFIG="$out/bin/pg_config" OPTFLAGS='' >/dev/null
+make install PG_CONFIG="$out/bin/pg_config" >/dev/null
+
+# Keep what the app runs: the server, initdb and pg_ctl to run it, psql
+# to look inside, pg_dump and pg_restore to move an install, pg_upgrade
+# for a major-version upgrade, pg_isready to check it's up. Headers,
+# static libraries and the build tooling aren't needed at run time.
+keep="postgres initdb pg_ctl psql pg_dump pg_restore pg_upgrade pg_isready"
+for f in "$out"/bin/*; do
+  case " $keep " in *" $(basename "$f") "*) ;; *) rm -f "$f" ;; esac
+done
+rm -rf "$out/include" "$out/lib/pkgconfig" "$out/lib/postgresql/pgxs" "$out"/lib/*.a \
+  "$out"/lib/libecpg* "$out"/lib/libpgtypes*
+
+machos() {
+  for f in "$out"/bin/* "$out"/lib/*.dylib "$out"/lib/postgresql/*.dylib; do
+    [ -L "$f" ] || ! file "$f" | grep -q Mach-O || echo "$f"
+  done
+}
+
+# Shared libraries get @rpath install names, and every binary and module
+# that links one finds it relative to itself.
+for f in "$out"/lib/*.dylib; do
+  [ -L "$f" ] || install_name_tool -id "@rpath/$(basename "$f")" "$f"
+done
+machos | while read -r f; do
+  deps=$(otool -L "$f" | tail -n +2 | awk '{print $1}' | grep "^$out/lib/" || true)
+  [ -n "$deps" ] || continue
+  for d in $deps; do
+    install_name_tool -change "$d" "@rpath/$(basename "$d")" "$f"
+  done
+  case "$f" in
+    "$out"/bin/*) install_name_tool -add_rpath @executable_path/../lib "$f" ;;
+    "$out"/lib/postgresql/*) install_name_tool -add_rpath @loader_path/.. "$f" ;;
+    *) install_name_tool -add_rpath @loader_path "$f" ;;
+  esac
+done
+
+# Nothing may still link to the build folder (otool's first line is the
+# file's own name, so it's skipped). Then sign everything ad hoc:
+# install_name_tool breaks the linker's signature, and Apple silicon won't
+# run an unsigned binary. The app's bundle script signs them properly.
+bad=$(machos | while read -r f; do
+  otool -L "$f" | tail -n +2 | grep "$out" | sed "s|^|$f: |"
+done)
+if [ -n "$bad" ]; then
+  echo "still linking to the build folder:" >&2
+  echo "$bad" >&2
+  exit 1
+fi
+machos | while read -r f; do codesign -f -s - "$f" 2>/dev/null; done
+
+rm -rf "$final"
+cp -R "$out" "$final"
+echo "built Postgres $PG_VERSION and pgvector $PGVECTOR_VERSION in $final ($(du -sh "$final" | cut -f1))"

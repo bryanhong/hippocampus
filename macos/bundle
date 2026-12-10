@@ -1,0 +1,63 @@
+#!/bin/sh
+# Builds macos/build/Hippocampus.app: the Swift app plus the Postgres that
+# macos/postgres/build made, signed from the inside out with the hardened
+# runtime (which notarization requires).
+#
+#   macos/bundle                      sign with the first Developer ID
+#                                     Application identity, else Apple
+#                                     Development (runs here only)
+#   SIGN_IDENTITY="..." macos/bundle  sign with that identity
+#   SIGN_IDENTITY=- macos/bundle      sign ad hoc
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+build="$here/build"
+app="$build/Hippocampus.app"
+id=io.github.bryanhong.hippocampus
+
+[ -d "$build/postgres/bin" ] || { echo "run macos/postgres/build first" >&2; exit 1; }
+
+if [ -z "${SIGN_IDENTITY:-}" ]; then
+  ids=$(security find-identity -v -p codesigning)
+  SIGN_IDENTITY=$(printf '%s\n' "$ids" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
+  [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY=$(printf '%s\n' "$ids" | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
+  [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY=-
+fi
+
+swift build -c release --package-path "$here/app" >/dev/null
+bin=$(swift build -c release --package-path "$here/app" --show-bin-path)
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "$bin/Hippocampus" "$app/Contents/MacOS/Hippocampus"
+cp -R "$build/postgres" "$app/Contents/Postgres"
+version=$(git -C "$here" describe --tags --always 2>/dev/null | sed 's/^v//')
+cat > "$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>$id</string>
+  <key>CFBundleName</key><string>hippocampus</string>
+  <key>CFBundleExecutable</key><string>Hippocampus</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version:-0}</string>
+  <key>CFBundleVersion</key><string>${version:-0}</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+EOF
+
+# Inside out: every bundled binary and library, then the app. A secure
+# timestamp only with a Developer ID (notarization wants one; it needs
+# Apple's server, so it's skipped for local builds).
+ts=""
+case "$SIGN_IDENTITY" in "Developer ID"*) ts=--timestamp ;; esac
+find "$app/Contents/Postgres" -type f | while read -r f; do
+  file "$f" | grep -q Mach-O || continue
+  codesign -f -s "$SIGN_IDENTITY" -o runtime $ts "$f" 2>&1 | grep -v "replacing existing signature" || true
+done
+codesign -f -s "$SIGN_IDENTITY" -o runtime $ts -i "$id" "$app" 2>&1 | grep -v "replacing existing signature" || true
+codesign --verify --deep --strict "$app"
+echo "built $app ($(du -sh "$app" | cut -f1)), signed by: $SIGN_IDENTITY"
