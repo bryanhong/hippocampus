@@ -1,8 +1,8 @@
 // Draws the Mac app's icons into the folder given (macos/bundle runs it):
 //
-//   AppIcon.icns         from app-icon.png, scaled so its rounded square
-//                        sits on Apple's 1024 px grid (an 824 px body,
-//                        100 px margins), the size other apps' icons are
+//   AppIcon.icon         an Icon Composer document from app-icon.png:
+//                        the artwork cropped to its solid square as one
+//                        full-bleed layer (macos/bundle compiles it)
 //   MenuIcon.png, @2x    from menubar.svg at 18 and 36 px: a template image
 //                        macOS tints for light and dark menu bars
 //   *-preview.png        both, large, for looking at them
@@ -59,8 +59,9 @@ try menuIcon(144).write(to: out.appending(path: "MenuIcon-preview.png"))
 guard let source = NSImage(contentsOf: here.appending(path: "app-icon.png")),
       let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else { fail("couldn't read app-icon.png") }
 
-/// The rounded square's solid part: the bounding box of pixels that are
-/// nearly opaque, which leaves out the soft glow around it.
+/// The rounded square's solid part, in the image's top-down pixel
+/// coordinates: the bounding box of pixels that are nearly opaque, which
+/// leaves out the soft glow and shadow around it.
 func solidBounds(_ image: CGImage) -> CGRect {
     let w = image.width, h = image.height
     var pixels = [UInt8](repeating: 0, count: w * h * 4)
@@ -74,39 +75,37 @@ func solidBounds(_ image: CGImage) -> CGRect {
             minY = min(minY, y); maxY = max(maxY, y)
         }
     }
-    // Rows in the buffer run top down; flip to Core Graphics' bottom-up.
-    return CGRect(x: minX, y: h - 1 - maxY, width: maxX - minX + 1, height: maxY - minY + 1)
+    return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
 }
 
+// macOS 26 boxes any icon that isn't its rounded-square shape in a gray
+// tile, so the app ships an Icon Composer document instead of an .icns:
+// one full-bleed layer, the artwork cropped to its solid square, which
+// macOS cuts to its own shape. macos/bundle compiles it with actool.
 let solid = solidBounds(cg)
-let full = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
-
-func appIcon(_ size: Int) -> Data {
-    png(size) { ctx in
-        let k = CGFloat(size) / 1024
-        let body = CGRect(x: 100 * k, y: 100 * k, width: 824 * k, height: 824 * k)
-        // Scale the source so its solid square matches the body, glow and all.
-        let sx = body.width / solid.width, sy = body.height / solid.height
-        let rect = CGRect(x: body.minX - solid.minX * sx, y: body.minY - solid.minY * sy,
-                          width: full.width * sx, height: full.height * sy)
-        ctx.interpolationQuality = .high
-        ctx.draw(cg, in: rect)
+guard let art = cg.cropping(to: solid) else { fail("couldn't crop app-icon.png") }
+let doc = out.appending(path: "AppIcon.icon")
+try? FileManager.default.removeItem(at: doc)
+try FileManager.default.createDirectory(at: doc.appending(path: "Assets"), withIntermediateDirectories: true)
+let layer = png(1024) { ctx in
+    // The square's rounded corners are transparent; the fill below shows there.
+    ctx.interpolationQuality = .high
+    ctx.draw(art, in: CGRect(x: 0, y: 0, width: 1024, height: 1024))
+}
+try layer.write(to: doc.appending(path: "Assets/art.png"))
+try layer.write(to: out.appending(path: "AppIcon-preview.png"))
+let json = """
+{
+  "fill" : { "solid" : "srgb:0.13,0.12,0.36,1.0" },
+  "groups" : [
+    {
+      "layers" : [
+        { "image-name" : "art.png", "name" : "art", "glass" : false }
+      ]
     }
+  ],
+  "supported-platforms" : { "squares" : "shared" }
 }
-
-let iconset = out.appending(path: "AppIcon.iconset")
-try? FileManager.default.removeItem(at: iconset)
-try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
-for base in [16, 32, 128, 256, 512] {
-    try appIcon(base).write(to: iconset.appending(path: "icon_\(base)x\(base).png"))
-    try appIcon(base * 2).write(to: iconset.appending(path: "icon_\(base)x\(base)@2x.png"))
-}
-try appIcon(1024).write(to: out.appending(path: "AppIcon-preview.png"))
-let p = Process()
-p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-p.arguments = ["-c", "icns", iconset.path, "-o", out.appending(path: "AppIcon.icns").path]
-try p.run()
-p.waitUntilExit()
-try FileManager.default.removeItem(at: iconset)
-guard p.terminationStatus == 0 else { fail("iconutil failed") }
-print("icons in \(out.path) (source square \(Int(solid.width))x\(Int(solid.height)) px of \(cg.width))")
+"""
+try Data(json.utf8).write(to: doc.appending(path: "icon.json"))
+print("icons in \(out.path) (artwork square \(Int(solid.width))x\(Int(solid.height)) px of \(cg.width))")
