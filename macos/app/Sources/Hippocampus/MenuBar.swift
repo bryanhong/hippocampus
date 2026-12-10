@@ -6,12 +6,21 @@ import SwiftUI
 struct HippocampusApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
+    /// The pixel hippo head (macos/icons/make-icons.swift), as a template
+    /// image so macOS tints it for light and dark menu bars.
+    static let menuIcon: NSImage = {
+        let image = Bundle.main.image(forResource: "MenuIcon") ?? NSImage(systemSymbolName: "brain.head.profile",
+                                                                          accessibilityDescription: nil)!
+        image.isTemplate = true
+        image.accessibilityDescription = "hippocampus"
+        return image
+    }()
+
     var body: some Scene {
         MenuBarExtra {
             MenuContent(model: AppDelegate.model)
         } label: {
-            // A placeholder until the hippo icon exists.
-            Image(systemName: "brain.head.profile")
+            Image(nsImage: Self.menuIcon)
         }
         .menuBarExtraStyle(.menu)
     }
@@ -35,11 +44,12 @@ struct MenuContent: View {
     var body: some View {
         Text(headline)
         if model.isRunning, let s = model.status {
-            Text("\(s.conversations) conversations, \(s.docs) docs, \(s.memories) memories")
+            Text([Self.count(s.conversations, "conversation"), Self.count(s.docs, "doc"),
+                  Self.count(s.memories, "memory", "memories")].joined(separator: ", "))
             if let problem = s.problem {
                 Text("Embeddings paused: \(problem)")
             } else if s.waiting > 0 {
-                Text("Embedding \(s.waiting) passages, about \(max(s.minutesLeft, 1)) min left")
+                Text("Embedding \(Self.count(s.waiting, "passage")), about \(max(s.minutesLeft, 1)) min left")
             } else {
                 Text("Search is up to date")
             }
@@ -71,6 +81,10 @@ struct MenuContent: View {
         case .stopped: return "hippocampus is stopped"
         case .failed(let why): return "Couldn't start: \(why)"
         }
+    }
+
+    static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String {
+        "\(n) \(n == 1 ? one : many ?? one + "s")"
     }
 
     static func ago(_ seconds: Int) -> String {
