@@ -161,7 +161,8 @@ final class AppModel: ObservableObject {
         return indexed.compactMap { $0["path"] as? String }.filter { $0 == folder || $0.hasPrefix(folder + "/") }
     }
 
-    /// Unindexes a repo: it leaves the list and its doc sections are deleted.
+    /// Removes a repo from the index: it leaves the list and its stored
+    /// sections go. The repo's own files aren't touched.
     func unindex(_ path: String) async throws {
         let data = try await request("POST", "/repos/remove", json: ["path": path])
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]

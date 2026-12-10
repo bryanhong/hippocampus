@@ -34,7 +34,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             GroupBox("Folders with repos") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Claude can index the docs of git repos in these folders. Removing a folder stops new indexing there; repos already indexed stay searchable until you unindex them.")
+                    Text("Claude can index the docs of git repos in these folders. hippocampus only reads them; it never changes your files. Removing a folder here stops indexing there, and asks about repos already in the index.")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     FolderList(folders: $folders)
@@ -100,8 +100,9 @@ struct SettingsView: View {
     }
 
     /// Saves the folder list. For a removed folder with indexed repos in it,
-    /// asks whether to delete their docs or keep them searchable (they stop
-    /// updating either way, since the folder isn't read any more).
+    /// asks whether to remove them from the index or keep them searchable
+    /// (they stop updating either way, since the folder isn't read any more).
+    /// The repos' files are never touched.
     private func save(_ folders: [String], removed: [String]) async {
         var notes: [String] = []
         for folder in removed {
@@ -114,16 +115,16 @@ struct SettingsView: View {
             let name = URL(fileURLWithPath: folder).lastPathComponent
             alert.messageText = repos.count == 1 ? "\(name) has an indexed repo" : "\(name) has \(repos.count) indexed repos"
             alert.informativeText = repos.map { "• " + URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: "\n")
-                + "\n\nDelete their docs from hippocampus, or keep them searchable? Kept repos stop updating; you can unindex them later by asking Claude."
-            alert.addButton(withTitle: "Delete Their Docs")
-            alert.addButton(withTitle: "Keep Them")
+                + "\n\nRemove them from hippocampus's index, or keep them searchable? Either way your repos and their files aren't touched; this only changes what Claude can search. Repos kept in the index stop updating; you can remove them later by asking Claude."
+            alert.addButton(withTitle: "Remove from Index")
+            alert.addButton(withTitle: "Keep in Index")
             guard alert.runModal() == .alertFirstButtonReturn else {
-                notes.append("Kept \(repos.count == 1 ? "1 repo" : "\(repos.count) repos") from \(name), no longer updated.")
+                notes.append("Kept \(repos.count == 1 ? "1 repo" : "\(repos.count) repos") from \(name) in the index, no longer updated.")
                 continue
             }
             do {
                 for r in repos { try await model.unindex(r) }
-                notes.append("Deleted the docs of \(repos.count == 1 ? "1 repo" : "\(repos.count) repos") in \(name).")
+                notes.append("Removed \(repos.count == 1 ? "1 repo" : "\(repos.count) repos") in \(name) from the index; the files are untouched.")
             } catch {
                 say(error, nil)
                 return
