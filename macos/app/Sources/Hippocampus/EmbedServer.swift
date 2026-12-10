@@ -20,7 +20,7 @@ final class EmbedServer {
     static let acceptedNames: Set = ["embeddinggemma", "embeddinggemma:latest", "embeddinggemma:300m"]
     static let maxBody = 64 << 20
 
-    private let embedder: Embedder
+    private var embedder: Embedder?
     private let listener: NWListener
     private let queue = DispatchQueue(label: "hippocampus.embed")
 
@@ -30,6 +30,14 @@ final class EmbedServer {
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
         params.allowLocalEndpointReuse = true
         listener = try NWListener(using: params)
+    }
+
+    /// Stops listening, waits for a request in progress, and unloads the
+    /// model. Call it before the process exits: llama.cpp's Metal backend
+    /// aborts if it's torn down with a model still loaded.
+    func shutdown() {
+        listener.cancel()
+        queue.sync { embedder = nil }
     }
 
     func start(ready: @escaping (Error?) -> Void) {
@@ -93,6 +101,9 @@ final class EmbedServer {
                 inputs = many
             } else {
                 return Response(status: 400, json: ["error": "input is a string or a list of strings"])
+            }
+            guard let embedder else {
+                return Response(status: 500, json: ["error": "shutting down"])
             }
             let t = Date()
             do {

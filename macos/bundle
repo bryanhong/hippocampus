@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds macos/build/Hippocampus.app: the Swift app, llama.cpp's framework
-# and the Postgres that macos/postgres/build made, signed from the inside
+# Builds macos/build/Hippocampus.app: the Swift app, llama.cpp's framework,
+# the Postgres that macos/postgres/build made and the Python that
+# macos/python/build made, signed from the inside
 # out with the hardened runtime (which notarization requires). The
 # embedding model isn't bundled; the app fetches it on first run.
 #
@@ -26,6 +27,7 @@ app="$build/Hippocampus.app"
 id=io.github.bryanhong.hippocampus
 
 [ -d "$build/postgres/bin" ] || { echo "run macos/postgres/build first" >&2; exit 1; }
+[ -x "$build/python/bin/python3" ] || { echo "run macos/python/build first" >&2; exit 1; }
 
 if [ -z "${SIGN_IDENTITY:-}" ]; then
   ids=$(security find-identity -v -p codesigning)
@@ -48,6 +50,9 @@ otool -l "$app/Contents/MacOS/Hippocampus" | awk '/LC_RPATH/ {getline; getline; 
   done
 ditto "$bin/llama.framework" "$app/Contents/Frameworks/llama.framework"
 cp -R "$build/postgres" "$app/Contents/Postgres"
+cp -R "$build/python" "$app/Contents/Python"
+mkdir -p "$app/Contents/Resources"
+cp "$here/app/Resources/launch.py" "$app/Contents/Resources/launch.py"
 version=$(git -C "$here" describe --tags --always 2>/dev/null | sed 's/^v//')
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -71,10 +76,12 @@ EOF
 # Apple's server, so it's skipped for local builds).
 ts=""
 case "$SIGN_IDENTITY" in "Developer ID"*) ts=--timestamp ;; esac
-find "$app/Contents/Postgres" -type f | while read -r f; do
-  file "$f" | grep -q Mach-O || continue
-  codesign -f -s "$SIGN_IDENTITY" -o runtime $ts "$f" 2>&1 | grep -v "replacing existing signature" || true
-done
+# Postgres and Python: every binary, library and extension module, in
+# batches (a Developer ID signature with a timestamp asks Apple's server
+# each time, so one call per file would be slow).
+find "$app/Contents/Postgres" "$app/Contents/Python" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) \
+  | while read -r f; do file "$f" | grep -q Mach-O && printf '%s\0' "$f"; done \
+  | xargs -0 -n 40 codesign -f -s "$SIGN_IDENTITY" -o runtime $ts 2>&1 | grep -v "replacing existing signature" || true
 codesign -f -s "$SIGN_IDENTITY" -o runtime $ts "$app/Contents/Frameworks/llama.framework" 2>&1 \
   | grep -v "replacing existing signature" || true
 codesign -f -s "$SIGN_IDENTITY" -o runtime $ts -i "$id" "$app" 2>&1 | grep -v "replacing existing signature" || true

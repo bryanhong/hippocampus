@@ -1,0 +1,90 @@
+#!/bin/sh
+# Builds the Python the Mac app runs the server and collector with, into
+# macos/build/python: a relocatable CPython (python-build-standalone, the
+# builds uv uses) with hippocampus and its locked dependencies installed,
+# every module compiled ahead of time (the app is signed, so Python must
+# never write into it), plus a zstd binary for the collector's archives.
+#
+# Needs uv and Xcode's command-line tools. Downloads go to macos/build/src.
+set -eu
+
+PY_RELEASE=20261110
+PY_VERSION=3.12.16
+PY_SHA256=2f11b8aa3726bdbd87dd9eb76568412faddf4f47e26913fa45d6a2e424972acd
+ZSTD_VERSION=1.5.7
+ZSTD_SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+
+export MACOSX_DEPLOYMENT_TARGET=14.0
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+build="$here/../build"
+src="$build/src"
+final="$build/python"
+work=$(mktemp -d /tmp/hippocampus-py.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$src"
+
+fetch() {  # url file sha256
+  [ -f "$src/$2" ] || curl -fL --retry 3 -sS -o "$src/$2" "$1"
+  got=$(shasum -a 256 "$src/$2" | cut -d' ' -f1)
+  if [ -n "$3" ] && [ "$got" != "$3" ]; then
+    echo "$2: checksum $got, expected $3" >&2
+    exit 1
+  fi
+  [ -n "$3" ] || echo "$2: sha256 $got (pin it in this script)"
+}
+
+pyfile="cpython-$PY_VERSION+$PY_RELEASE-aarch64-apple-darwin-install_only_stripped.tar.gz"
+fetch "https://github.com/astral-sh/python-build-standalone/releases/download/$PY_RELEASE/$pyfile" \
+  "$pyfile" "$PY_SHA256"
+fetch "https://github.com/facebook/zstd/releases/download/v$ZSTD_VERSION/zstd-$ZSTD_VERSION.tar.gz" \
+  "zstd-$ZSTD_VERSION.tar.gz" "$ZSTD_SHA256"
+
+tar -xzf "$src/$pyfile" -C "$work"   # -> $work/python
+py="$work/python/bin/python3"
+
+# hippocampus and exactly the dependencies uv.lock pins (requirements.txt
+# is its export), the same set the Docker image installs.
+uv pip install -q --python "$py" --break-system-packages --no-cache -r "$repo/requirements.txt"
+uv pip install -q --python "$py" --break-system-packages --no-cache --no-deps "$repo"
+
+# zstd: just the command-line tool, next to python so it's on PATH.
+tar -xzf "$src/zstd-$ZSTD_VERSION.tar.gz" -C "$work"
+make -s -C "$work/zstd-$ZSTD_VERSION/programs" -j"$(sysctl -n hw.ncpu)" zstd-release >/dev/null
+cp "$work/zstd-$ZSTD_VERSION/programs/zstd" "$work/python/bin/zstd"
+
+# What the app doesn't run: headers, the test suite, GUI and packaging
+# tools, and other interpreters' launchers.
+lib="$work/python/lib/python3.12"
+rm -rf "$work/python/include" "$work/python/share" "$lib/test" "$lib/idlelib" "$lib/tkinter" \
+  "$lib/turtledemo" "$lib/ensurepip" "$lib/lib2to3" "$lib"/config-3.12-* \
+  "$work/python/lib"/libtcl* "$work/python/lib"/libtk* "$work/python/lib"/tcl* "$work/python/lib"/tk* \
+  "$work/python/lib"/itcl* "$work/python/lib"/thread* "$work/python/lib"/tdbc* "$work/python/lib"/sqlite3.* \
+  "$lib/lib-dynload"/_tkinter* "$lib/site-packages"/pip* "$lib/site-packages"/setuptools*
+find "$work/python/bin" -type f ! -name python3.12 ! -name zstd -delete
+find "$work/python/bin" -type l ! -name python3 -delete
+
+# Compile every module now, with hashes Python trusts without checking
+# file times; the app also runs Python with PYTHONDONTWRITEBYTECODE=1.
+find "$work/python" -name __pycache__ -type d -prune -exec rm -rf {} +
+"$py" -m compileall -q -j 0 --invalidation-mode unchecked-hash "$lib" >/dev/null
+
+# Nothing may link outside the folder except the system's own libraries.
+bad=$(find "$work/python" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) | while read -r f; do
+  file "$f" | grep -q Mach-O || continue
+  # A library's own install name is listed too; it isn't a dependency.
+  self=$(otool -D "$f" | tail -n +2)
+  otool -L "$f" | tail -n +2 | awk '{print $1}' | grep -vxF -e "${self:-//}" -e "$f" \
+    | grep -vE '^(@rpath|@loader_path|@executable_path|/usr/lib/|/System/)' | sed "s|^|$f: |"
+done)
+if [ -n "$bad" ]; then
+  echo "links outside the bundle:" >&2
+  echo "$bad" >&2
+  exit 1
+fi
+
+"$py" -I -c 'import hippocampus.server, hippocampus.collector, psycopg, pgvector, fastmcp, uvicorn; print("imports ok")'
+rm -rf "$final"
+cp -R "$work/python" "$final"
+echo "built Python $PY_VERSION with hippocampus in $final ($(du -sh "$final" | cut -f1))"

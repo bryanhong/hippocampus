@@ -14,6 +14,10 @@ import Foundation
 //                                      serve Ollama's /api/embed on
 //                                      127.0.0.1 (default port 11435) from
 //                                      that model, until stopped
+//   Hippocampus run-stack [--claude-dir DIR] [--port N] [--interval S]
+//                                      everything: Postgres, embeddings,
+//                                      the Python server and collector,
+//                                      until Ctrl-C
 
 func say(_ s: String) {
     FileHandle.standardOutput.write(Data((s + "\n").utf8))
@@ -26,6 +30,9 @@ func option(_ name: String) -> String? {
 }
 
 let bundle = Bundle.main.bundleURL
+// Declared before the commands run: top-level code runs in order, and a
+// global declared below the switch wouldn't exist yet when it's used.
+var signalSources: [DispatchSourceSignal] = []
 let command = CommandLine.arguments.dropFirst().first ?? "check-postgres"
 
 /// ~/Library/Application Support/<name>; a test name until the real app
@@ -48,8 +55,10 @@ case "fetch-model":
     fetchModel()
 case "serve-embeddings":
     serveEmbeddings()
+case "run-stack":
+    runStack()
 default:
-    say("unknown command \(command); use check-postgres, fetch-model or serve-embeddings")
+    say("unknown command \(command); use check-postgres, fetch-model, serve-embeddings or run-stack")
     exit(2)
 }
 
@@ -135,6 +144,52 @@ func serveEmbeddings() {
             say("listening on 127.0.0.1:\(port)")
         }
         withExtendedLifetime(server) { dispatchMain() }
+    } catch {
+        say("FAILED: \(error)")
+        exit(1)
+    }
+}
+
+func runStack() {
+    var settings = Stack.Settings()
+    if let d = option("--claude-dir") { settings.claudeDir = URL(fileURLWithPath: d) }
+    if let p = option("--port").flatMap(UInt16.init) { settings.port = p }
+    if let i = option("--interval").flatMap(Int.init) { settings.interval = i }
+    do {
+        let store = try modelStore()
+        guard store.isReady else {
+            say("FAILED: no model yet; run fetch-model first")
+            exit(1)
+        }
+        // The server holds the only reference, so shutdown() frees the model.
+        let embeds = try EmbedServer(embedder: try Embedder(modelPath: store.model.path(percentEncoded: false)),
+                                     port: settings.embedPort)
+        let ready = DispatchSemaphore(value: 0)
+        var failed: Error?
+        embeds.start { error in failed = error; ready.signal() }
+        ready.wait()
+        if let failed { throw failed }
+        say("embeddings: listening on 127.0.0.1:\(settings.embedPort)")
+
+        let stack = Stack(bundle: bundle, root: try supportRoot(), settings: settings)
+        try stack.start()
+        say("server: http://127.0.0.1:\(settings.port)/mcp (token in \(stack.root.appending(path: "token").path(percentEncoded: false)))")
+
+        // Ctrl-C or a TERM: stop everything in order, then exit.
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                say("stopping")
+                stack.stop()
+                embeds.shutdown()
+                say("stopped")
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+        withExtendedLifetime(embeds) { dispatchMain() }
     } catch {
         say("FAILED: \(error)")
         exit(1)

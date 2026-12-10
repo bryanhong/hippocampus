@@ -70,7 +70,7 @@ struct Postgres {
         p.standardError = logHandle
         try p.run()
         for _ in 0..<100 {
-            if (try? run("pg_isready", ["-h", socketDir.path(percentEncoded: false), "-U", user, "-q"])) != nil {
+            if (try? run("pg_isready", ["-h", socketDir.path(percentEncoded: false), "-U", user, "-d", "postgres", "-q"])) != nil {
                 return p
             }
             guard p.isRunning else {
@@ -82,11 +82,28 @@ struct Postgres {
         throw Failure(description: "postgres didn't start within 10 seconds; see \(log.path(percentEncoded: false))")
     }
 
+    /// Stops a server left running by an earlier run that didn't get to
+    /// stop it (a crash or force quit), so this run can start its own.
+    func stopLeftover() {
+        let pidFile = data.appending(path: "postmaster.pid").path(percentEncoded: false)
+        guard let text = try? String(contentsOfFile: pidFile, encoding: .utf8),
+              let pid = Int32(text.split(separator: "\n").first ?? ""), kill(pid, 0) == 0 else { return }
+        _ = try? run("pg_ctl", ["-D", data.path(percentEncoded: false), "-m", "fast", "-w", "stop"])
+    }
+
     /// Fast shutdown (SIGINT): rolls back open transactions and stops cleanly.
     func stop(_ p: Process) {
         guard p.isRunning else { return }
         kill(p.processIdentifier, SIGINT)
         p.waitUntilExit()
+    }
+
+    /// Creates the database the server uses, the first time.
+    func ensureDatabase(_ name: String) throws {
+        let found = try sql("select 1 from pg_database where datname = '\(name)'")
+        if found.trimmingCharacters(in: .whitespacesAndNewlines) != "1" {
+            try sql("create database \(name)")
+        }
     }
 
     func sql(_ query: String, database: String = "postgres") throws -> String {
