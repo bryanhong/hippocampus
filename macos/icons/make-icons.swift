@@ -1,23 +1,22 @@
 // Draws the Mac app's icons into the folder given (macos/bundle runs it):
 //
-//   AppIcon.icns         the mascot (docs/mascot.svg) on a rounded square,
-//                        in Apple's 1024 px layout: an 824 px body with
-//                        a 185 px corner radius, so macOS shows it as is
-//   MenuIcon.png, @2x    the menu-bar icon: a one-color pixel-art hippo
-//                        head, a template image macOS tints for light and
-//                        dark menu bars
-//   MenuIcon-preview.png the menu-bar icon at 8x, for looking at it
+//   AppIcon.icns         from app-icon.png, scaled so its rounded square
+//                        sits on Apple's 1024 px grid (an 824 px body,
+//                        100 px margins), the size other apps' icons are
+//   MenuIcon.png, @2x    from menubar.svg at 18 and 36 px: a template image
+//                        macOS tints for light and dark menu bars
+//   *-preview.png        both, large, for looking at them
 //
-//   swift macos/icons/make-icons.swift <repo> <out folder>
+//   swift macos/icons/make-icons.swift <out folder>
 import AppKit
 
 let args = CommandLine.arguments
-guard args.count == 3 else {
-    print("usage: make-icons.swift <repo> <out folder>")
+guard args.count == 2 else {
+    print("usage: make-icons.swift <out folder>")
     exit(2)
 }
-let repo = URL(fileURLWithPath: args[1])
-let out = URL(fileURLWithPath: args[2])
+let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let out = URL(fileURLWithPath: args[1])
 try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
 
 func png(_ size: Int, _ draw: (CGContext) -> Void) -> Data {
@@ -27,80 +26,71 @@ func png(_ size: Int, _ draw: (CGContext) -> Void) -> Data {
     NSGraphicsContext.saveGraphicsState()
     let ctx = NSGraphicsContext(bitmapImageRep: rep)!
     NSGraphicsContext.current = ctx
+    ctx.imageInterpolation = .high
     draw(ctx.cgContext)
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
 }
 
-// MARK: menu-bar icon
-
-// The head from the front, left half only; the right half mirrors it.
-// X is drawn, . is empty. The glasses are two empty lenses with a pupil
-// in each, the nostrils two empty dots; ears are rings.
-let half = [
-    "...XXX...",
-    "..X...X..",
-    "..X...XXX",
-    "...XXXXXX",
-    "..XXXXXXX",
-    ".XXX...XX",
-    ".XXX.X.XX",
-    ".XXX...XX",
-    ".XXXXXXXX",
-    "XXXXXXXXX",
-    "XXXXXX.XX",
-    "XXXXXXXXX",
-    "XXXXXXXXX",
-    "XXXXXXXXX",
-    ".XXXXXXXX",
-    "..XXXXXXX",
-    "...XXXXXX",
-]
-let grid = half.map { $0 + String($0.reversed()) }
-let gridW = grid[0].count, gridH = grid.count
-
-/// The grid centered in a square `size` px image, `scale` px per cell.
-func menuIcon(size: Int, scale: Int) -> Data {
-    png(size) { cg in
-        cg.setFillColor(NSColor.black.cgColor)
-        let x0 = (size - gridW * scale) / 2
-        let y0 = (size - gridH * scale) / 2
-        for (r, row) in grid.enumerated() {
-            for (c, ch) in row.enumerated() where ch == "X" {
-                // Core Graphics counts rows up from the bottom.
-                cg.fill(CGRect(x: x0 + c * scale, y: size - y0 - (r + 1) * scale, width: scale, height: scale))
-            }
-        }
-    }
-}
-try menuIcon(size: 18, scale: 1).write(to: out.appending(path: "MenuIcon.png"))
-try menuIcon(size: 36, scale: 2).write(to: out.appending(path: "MenuIcon@2x.png"))
-try menuIcon(size: 18 * 8, scale: 8).write(to: out.appending(path: "MenuIcon-preview.png"))
-
-// MARK: app icon
-
-guard let mascot = NSImage(contentsOf: repo.appending(path: "docs/mascot.svg")) else {
-    print("couldn't read docs/mascot.svg")
+func fail(_ s: String) -> Never {
+    print(s)
     exit(1)
 }
 
+// MARK: menu-bar icon
+
+guard let glyph = NSImage(contentsOf: here.appending(path: "menubar.svg")) else { fail("couldn't read menubar.svg") }
+
+/// The glyph fitted into a square `size` px image, centered.
+func menuIcon(_ size: Int) -> Data {
+    png(size) { _ in
+        let s = CGFloat(size)
+        let k = min(s / glyph.size.width, s / glyph.size.height)
+        let w = glyph.size.width * k, h = glyph.size.height * k
+        glyph.draw(in: CGRect(x: (s - w) / 2, y: (s - h) / 2, width: w, height: h))
+    }
+}
+try menuIcon(18).write(to: out.appending(path: "MenuIcon.png"))
+try menuIcon(36).write(to: out.appending(path: "MenuIcon@2x.png"))
+try menuIcon(144).write(to: out.appending(path: "MenuIcon-preview.png"))
+
+// MARK: app icon
+
+guard let source = NSImage(contentsOf: here.appending(path: "app-icon.png")),
+      let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else { fail("couldn't read app-icon.png") }
+
+/// The rounded square's solid part: the bounding box of pixels that are
+/// nearly opaque, which leaves out the soft glow around it.
+func solidBounds(_ image: CGImage) -> CGRect {
+    let w = image.width, h = image.height
+    var pixels = [UInt8](repeating: 0, count: w * h * 4)
+    let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    var minX = w, minY = h, maxX = -1, maxY = -1
+    for y in 0..<h {
+        for x in 0..<w where pixels[(y * w + x) * 4 + 3] > 240 {
+            minX = min(minX, x); maxX = max(maxX, x)
+            minY = min(minY, y); maxY = max(maxY, y)
+        }
+    }
+    // Rows in the buffer run top down; flip to Core Graphics' bottom-up.
+    return CGRect(x: minX, y: h - 1 - maxY, width: maxX - minX + 1, height: maxY - minY + 1)
+}
+
+let solid = solidBounds(cg)
+let full = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
+
 func appIcon(_ size: Int) -> Data {
-    png(size) { cg in
+    png(size) { ctx in
         let k = CGFloat(size) / 1024
         let body = CGRect(x: 100 * k, y: 100 * k, width: 824 * k, height: 824 * k)
-        let shape = CGPath(roundedRect: body, cornerWidth: 185 * k, cornerHeight: 185 * k, transform: nil)
-        cg.addPath(shape)
-        cg.clip()
-        let colors = [NSColor(srgbRed: 0.93, green: 0.91, blue: 0.99, alpha: 1).cgColor,
-                      NSColor(srgbRed: 0.79, green: 0.76, blue: 0.94, alpha: 1).cgColor] as CFArray
-        let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
-        cg.drawLinearGradient(gradient, start: CGPoint(x: body.minX, y: body.maxY),
-                              end: CGPoint(x: body.maxX, y: body.minY), options: [])
-        // The mascot is taller than wide: fit its height to 88% of the body.
-        let h = body.height * 0.88
-        let w = h * mascot.size.width / mascot.size.height
-        let rect = CGRect(x: body.midX - w / 2, y: body.minY + body.height * 0.05, width: w, height: h)
-        mascot.draw(in: rect)
+        // Scale the source so its solid square matches the body, glow and all.
+        let sx = body.width / solid.width, sy = body.height / solid.height
+        let rect = CGRect(x: body.minX - solid.minX * sx, y: body.minY - solid.minY * sy,
+                          width: full.width * sx, height: full.height * sy)
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: rect)
     }
 }
 
@@ -118,5 +108,5 @@ p.arguments = ["-c", "icns", iconset.path, "-o", out.appending(path: "AppIcon.ic
 try p.run()
 p.waitUntilExit()
 try FileManager.default.removeItem(at: iconset)
-guard p.terminationStatus == 0 else { exit(1) }
-print("icons in \(out.path)")
+guard p.terminationStatus == 0 else { fail("iconutil failed") }
+print("icons in \(out.path) (source square \(Int(solid.width))x\(Int(solid.height)) px of \(cg.width))")

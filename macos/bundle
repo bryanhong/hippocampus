@@ -53,7 +53,7 @@ cp -R "$build/postgres" "$app/Contents/Postgres"
 cp -R "$build/python" "$app/Contents/Python"
 mkdir -p "$app/Contents/Resources"
 cp "$here/app/Resources/launch.py" "$app/Contents/Resources/launch.py"
-swift "$here/icons/make-icons.swift" "$here/.." "$build/icons" >/dev/null
+swift "$here/icons/make-icons.swift" "$build/icons" >/dev/null
 cp "$build/icons/AppIcon.icns" "$build/icons/MenuIcon.png" "$build/icons/MenuIcon@2x.png" "$app/Contents/Resources/"
 version=$(git -C "$here" describe --tags --always 2>/dev/null | sed 's/^v//')
 cat > "$app/Contents/Info.plist" <<EOF
