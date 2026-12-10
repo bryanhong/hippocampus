@@ -80,14 +80,10 @@ struct SettingsView: View {
             allowTools = c.allowTools
             loaded = true
         }
-        .onChange(of: folders) { _, new in
+        .onChange(of: folders) { old, new in
             guard loaded else { return }
-            do {
-                try model.updateFolders(new)
-                say(nil, "Folders saved.")
-            } catch {
-                say(error, nil)
-            }
+            let removed = old.filter { !new.contains($0) }
+            Task { await save(new, removed: removed) }
         }
         .onChange(of: allowTools) { _, on in
             guard loaded else { return }
@@ -100,6 +96,44 @@ struct SettingsView: View {
                     say(error, nil)
                 }
             }
+        }
+    }
+
+    /// Saves the folder list. For a removed folder with indexed repos in it,
+    /// asks whether to delete their docs or keep them searchable (they stop
+    /// updating either way, since the folder isn't read any more).
+    private func save(_ folders: [String], removed: [String]) async {
+        var notes: [String] = []
+        for folder in removed {
+            guard let repos = await model.indexedRepos(in: folder) else {
+                notes.append("hippocampus isn't running, so repos already indexed in \(shortPath(folder)) were kept.")
+                continue
+            }
+            guard !repos.isEmpty else { continue }
+            let alert = NSAlert()
+            let name = URL(fileURLWithPath: folder).lastPathComponent
+            alert.messageText = repos.count == 1 ? "\(name) has an indexed repo" : "\(name) has \(repos.count) indexed repos"
+            alert.informativeText = repos.map { "• " + URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: "\n")
+                + "\n\nDelete their docs from hippocampus, or keep them searchable? Kept repos stop updating; you can unindex them later by asking Claude."
+            alert.addButton(withTitle: "Delete Their Docs")
+            alert.addButton(withTitle: "Keep Them")
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                notes.append("Kept \(repos.count == 1 ? "1 repo" : "\(repos.count) repos") from \(name), no longer updated.")
+                continue
+            }
+            do {
+                for r in repos { try await model.unindex(r) }
+                notes.append("Deleted the docs of \(repos.count == 1 ? "1 repo" : "\(repos.count) repos") in \(name).")
+            } catch {
+                say(error, nil)
+                return
+            }
+        }
+        do {
+            try model.updateFolders(folders)
+            say(nil, (["Folders saved."] + notes).joined(separator: " "))
+        } catch {
+            say(error, nil)
         }
     }
 

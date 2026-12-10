@@ -152,6 +152,24 @@ final class AppModel: ObservableObject {
         try setup.applyFolders(folders)
     }
 
+    /// Indexed repos inside a folder, or nil when the server isn't running
+    /// to say.
+    func indexedRepos(in folder: String) async -> [String]? {
+        guard isRunning, let data = try? await request("GET", "/repos"),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let indexed = json["indexed"] as? [[String: Any]] else { return nil }
+        return indexed.compactMap { $0["path"] as? String }.filter { $0 == folder || $0.hasPrefix(folder + "/") }
+    }
+
+    /// Unindexes a repo: it leaves the list and its doc sections are deleted.
+    func unindex(_ path: String) async throws {
+        let data = try await request("POST", "/repos/remove", json: ["path": path])
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard json?["ok"] as? Bool == true else {
+            throw Setup.Failure(description: json?["error"] as? String ?? "couldn't unindex \(path)")
+        }
+    }
+
     func updateAllowTools(_ on: Bool) async throws -> [String] {
         var c = setup.load()
         c.allowTools = on
@@ -234,10 +252,14 @@ final class AppModel: ObservableObject {
         status = s
     }
 
-    private func request(_ method: String, _ path: String) async throws -> Data {
+    private func request(_ method: String, _ path: String, json: [String: Any]? = nil) async throws -> Data {
         guard let stack else { throw Postgres.Failure(description: "not running") }
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(settings.port)\(path)")!)
         req.httpMethod = method
+        if let json {
+            req.httpBody = try JSONSerialization.data(withJSONObject: json)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         req.setValue("Bearer \(try stack.token())", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 10
         return try await URLSession.shared.data(for: req).0
