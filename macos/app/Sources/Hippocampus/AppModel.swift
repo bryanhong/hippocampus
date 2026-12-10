@@ -27,6 +27,8 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var status: Status?
+    /// First run hasn't finished: the app shows FirstRun instead of starting.
+    @Published private(set) var needsSetup: Bool
 
     let settings: Stack.Settings
     let root: URL
@@ -40,7 +42,12 @@ final class AppModel: ObservableObject {
         if let d = env["HIPPOCAMPUS_CLAUDE_DIR"] { s.claudeDir = URL(fileURLWithPath: d) }
         settings = s
         root = (try? supportRoot()) ?? FileManager.default.temporaryDirectory
+        setup = Setup(bundle: Bundle.main.bundleURL, root: root)
+        needsSetup = !setup.load().done
     }
+
+    let setup: Setup
+    var serverURL: String { "http://127.0.0.1:\(settings.port)" }
 
     var isRunning: Bool { phase == .running }
     var isBusy: Bool {
@@ -51,51 +58,87 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
+        guard !isBusy, !isRunning, !needsSetup else { return }
+        Task { try? await run() }
+    }
+
+    /// Gets the model if needed and starts everything; phase says how far
+    /// it got, and .failed why it stopped.
+    func run() async throws {
         guard !isBusy, !isRunning else { return }
         phase = .preparingModel("Checking the model")
         let settings = settings
         let root = root
-        Task {
-            do {
-                let store = try modelStore()
-                var last = -1
-                let model = try await store.ensure { stage in
-                    let text: String?
-                    switch stage {
-                    case .checking: text = "Checking the model"
-                    case .relabeling: text = "Preparing the model"
-                    case .downloading(let done, let total):
-                        let pct = total > 0 ? Int(done * 100 / total) : 0
-                        guard pct != last else { return }
-                        last = pct
-                        text = "Downloading the model: \(pct)% of \(total >> 20) MB"
-                    }
-                    if let text { Task { @MainActor in self.phase = .preparingModel(text) } }
+        do {
+            let store = try modelStore()
+            var last = -1
+            let model = try await store.ensure { stage in
+                let text: String?
+                switch stage {
+                case .checking: text = "Checking the model"
+                case .relabeling: text = "Preparing the model"
+                case .downloading(let done, let total):
+                    let pct = total > 0 ? Int(done * 100 / total) : 0
+                    guard pct != last else { return }
+                    last = pct
+                    text = "Downloading the model: \(pct)% of \(total >> 20) MB"
                 }
-                phase = .starting
-                let bundle = Bundle.main.bundleURL
-                let (embeds, stack) = try await Task.detached {
-                    let embeds = try EmbedServer(embedder: try Embedder(modelPath: model.path(percentEncoded: false)),
-                                                 port: settings.embedPort)
-                    try embeds.startAndWait()
-                    let stack = Stack(bundle: bundle, root: root, settings: settings)
-                    do {
-                        try stack.start()
-                    } catch {
-                        stack.stop()
-                        embeds.shutdown()
-                        throw error
-                    }
-                    return (embeds, stack)
-                }.value
-                self.embeds = embeds
-                self.stack = stack
-                phase = .running
-                startPolling()
-            } catch {
-                phase = .failed("\(error)")
+                if let text { Task { @MainActor in self.phase = .preparingModel(text) } }
             }
+            phase = .starting
+            let bundle = Bundle.main.bundleURL
+            let (embeds, stack) = try await Task.detached {
+                let embeds = try EmbedServer(embedder: try Embedder(modelPath: model.path(percentEncoded: false)),
+                                             port: settings.embedPort)
+                try embeds.startAndWait()
+                let stack = Stack(bundle: bundle, root: root, settings: settings)
+                do {
+                    try stack.start()
+                } catch {
+                    stack.stop()
+                    embeds.shutdown()
+                    throw error
+                }
+                return (embeds, stack)
+            }.value
+            self.embeds = embeds
+            self.stack = stack
+            phase = .running
+            startPolling()
+        } catch {
+            phase = .failed("\(error)")
+            throw error
         }
+    }
+
+    /// First run: keep the choices, link the folders, start everything,
+    /// then set up Claude Code against the running server. `log` hears
+    /// each step.
+    func completeSetup(folders: [String], allowTools: Bool, claude: String, startAtLogin: Bool,
+                       log: @escaping (String) -> Void) async throws {
+        var choices = setup.load()
+        choices.folders = folders
+        choices.allowTools = allowTools
+        try setup.save(choices)
+        try setup.applyFolders(folders)
+        log("Saved \(folders.count == 1 ? "1 folder" : "\(folders.count) folders")")
+        try await run()
+        log("hippocampus is running")
+        guard let stack else { throw Setup.Failure(description: "the server isn't running") }
+        let token = try stack.token()
+        let setup = setup, url = serverURL
+        let steps = try await Task.detached {
+            try setup.installPlugin(claude: claude, url: url, token: token, allowTools: allowTools)
+        }.value
+        steps.forEach(log)
+        if startAtLogin {
+            let login = LoginItem()
+            login.set(true)
+            log(login.enabled ? "Turned on Start at Login" : "Start at Login: \(login.problem ?? "needs approval in System Settings")")
+        }
+        choices.done = true
+        try setup.save(choices)
+        needsSetup = false
     }
 
     func stop() {

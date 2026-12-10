@@ -40,9 +40,10 @@ are, repo docs only for listed repos.
   repo's folder name. Ask the user first; offer it once when they work in
   a repo that isn't indexed, and don't push. It's indexed within a minute.
 - `unindex_repo` removes one and deletes its stored sections; ask first.
-- A repo outside the folders chosen at install can't be added from here:
-  tell the user to rerun `./install` in the hippocampus folder and add its
-  parent folder.
+- A repo outside the folders chosen at setup can't be added from here:
+  tell the user to add its parent folder (in the hippocampus Mac app,
+  Settings > Folders; with the Docker install, rerun `./install` in the
+  hippocampus folder).
 
 ## Weighing results
 
@@ -83,5 +84,5 @@ several repos and outside systems; list them in the plan).
   `plan_delete`.
 
 If the tools aren't available, the server is probably not running: the
-user can start Docker, then run `docker compose up -d` in the hippocampus
-folder.
+user can open the hippocampus app, or with the Docker install, start
+Docker and run `docker compose up -d` in the hippocampus folder.

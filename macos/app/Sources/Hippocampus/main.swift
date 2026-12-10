@@ -15,6 +15,10 @@ import Foundation
 //                                      serve Ollama's /api/embed on
 //                                      127.0.0.1 (default port 11435) from
 //                                      that model, until stopped
+//   Hippocampus setup [--folder DIR]... [--no-allow]
+//                                      first run without the window: checks,
+//                                      folders, start everything, set up
+//                                      Claude Code, stop
 //   Hippocampus run-stack [--claude-dir DIR] [--port N] [--interval S]
 //                                      everything: Postgres, embeddings,
 //                                      the Python server and collector,
@@ -61,8 +65,10 @@ case "serve-embeddings":
     serveEmbeddings()
 case "run-stack":
     runStack()
+case "setup":
+    setupCommand()
 default:
-    say("unknown command \(command!); use check-postgres, fetch-model, serve-embeddings or run-stack")
+    say("unknown command \(command!); use check-postgres, fetch-model, serve-embeddings, run-stack or setup")
     exit(2)
 }
 
@@ -194,6 +200,66 @@ func runStack() {
             signalSources.append(source)
         }
         withExtendedLifetime(embeds) { dispatchMain() }
+    } catch {
+        say("FAILED: \(error)")
+        exit(1)
+    }
+}
+
+func setupCommand() {
+    var folders: [String] = []
+    var args = CommandLine.arguments.dropFirst(2).makeIterator()
+    while let a = args.next() {
+        if a == "--folder", let f = args.next() {
+            let p = URL(fileURLWithPath: f).standardizedFileURL.path(percentEncoded: false)
+            folders.append(p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p)
+        }
+    }
+    let allow = !CommandLine.arguments.contains("--no-allow")
+    var settings = Stack.Settings()
+    if let d = ProcessInfo.processInfo.environment["HIPPOCAMPUS_CLAUDE_DIR"] { settings.claudeDir = URL(fileURLWithPath: d) }
+    do {
+        let root = try supportRoot()
+        let setup = Setup(bundle: bundle, root: root)
+        let c = setup.checks()
+        say("claude: \(c.claude ?? "not found") \(c.claudeVersion ?? "")")
+        say("command line tools: \(c.commandLineTools ? "yes" : "no")")
+        if let d = c.dockerInstall {
+            say("FAILED: a Docker install is set up here (\(d)); moving it into the app isn't built yet")
+            exit(1)
+        }
+        guard let claude = c.claude else {
+            say("FAILED: Claude Code isn't installed")
+            exit(1)
+        }
+        var choices = setup.load()
+        choices.folders = folders
+        choices.allowTools = allow
+        try setup.save(choices)
+        try setup.applyFolders(folders)
+        say("folders: \(folders.isEmpty ? "none" : folders.joined(separator: ", "))")
+
+        let store = try modelStore()
+        guard store.isReady else {
+            say("FAILED: no model yet; run fetch-model first")
+            exit(1)
+        }
+        let embeds = try EmbedServer(embedder: try Embedder(modelPath: store.model.path(percentEncoded: false)),
+                                     port: settings.embedPort)
+        try embeds.startAndWait()
+        let stack = Stack(bundle: bundle, root: root, settings: settings)
+        try stack.start()
+        defer {
+            stack.stop()
+            embeds.shutdown()
+        }
+        for step in try setup.installPlugin(claude: claude, url: "http://127.0.0.1:\(settings.port)",
+                                            token: try stack.token(), allowTools: allow) {
+            say("claude code: \(step)")
+        }
+        choices.done = true
+        try setup.save(choices)
+        say("set up")
     } catch {
         say("FAILED: \(error)")
         exit(1)

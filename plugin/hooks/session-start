@@ -15,7 +15,13 @@ conf="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus/config"
 url=$(sed -n 's/^URL=//p' "$conf")
 dir=$(sed -n 's/^DIR=//p' "$conf")
 if ! curl -fsS -m 3 "$url/health" >/dev/null 2>&1; then
-  echo "hippocampus isn't answering at $url, so searching past conversations and project plans won't work this session. Start Docker, then run: docker compose --project-directory \"$dir\" up -d"
+  # APP=1: the Mac app runs it; otherwise it's the Docker install in DIR.
+  if [ "$(sed -n 's/^APP=//p' "$conf")" = 1 ]; then
+    start="Open the hippocampus app (it's in the menu bar while it runs)."
+  else
+    start="Start Docker, then run: docker compose --project-directory \"$dir\" up -d"
+  fi
+  echo "hippocampus isn't answering at $url, so searching past conversations and project plans won't work this session. $start"
   exit 0
 fi
 input=$(cat)

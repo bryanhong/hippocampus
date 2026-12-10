@@ -31,7 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static let model = AppModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        MainActor.assumeIsolated { Self.model.start() }
+        MainActor.assumeIsolated {
+            if Self.model.needsSetup { FirstRunWindow.show() } else { Self.model.start() }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -42,7 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// a status window: a full menu bar can hide the icon, and this is the
     /// way back to it.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        MainActor.assumeIsolated { StatusWindow.show() }
+        MainActor.assumeIsolated {
+            if Self.model.needsSetup { FirstRunWindow.show() } else { StatusWindow.show() }
+        }
         return false
     }
 }
@@ -113,7 +117,9 @@ struct MenuContent: View {
             }
         }
         Divider()
-        if model.isRunning {
+        if model.needsSetup {
+            Button("Set Up hippocampus…") { FirstRunWindow.show() }
+        } else if model.isRunning {
             Button("Collect Now") { model.collectNow() }
             Button("Stop hippocampus") { model.stop() }
         } else {
@@ -132,7 +138,7 @@ struct MenuContent: View {
 
     private var headline: String {
         switch model.phase {
-        case .idle: return "hippocampus"
+        case .idle: return model.needsSetup ? "hippocampus isn't set up yet" : "hippocampus"
         case .preparingModel(let what): return what
         case .starting: return "Starting"
         case .running: return "hippocampus is running"

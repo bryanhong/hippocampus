@@ -52,7 +52,10 @@ ditto "$bin/llama.framework" "$app/Contents/Frameworks/llama.framework"
 cp -R "$build/postgres" "$app/Contents/Postgres"
 cp -R "$build/python" "$app/Contents/Python"
 mkdir -p "$app/Contents/Resources"
-cp "$here/app/Resources/launch.py" "$app/Contents/Resources/launch.py"
+cp "$here/app/Resources/launch.py" "$here/app/Resources/setup.py" "$app/Contents/Resources/"
+# The Claude Code plugin and its marketplace file, which first run installs.
+mkdir -p "$app/Contents/Resources/claude-plugin"
+cp -R "$here/../.claude-plugin" "$here/../plugin" "$app/Contents/Resources/claude-plugin/"
 swift "$here/icons/make-icons.swift" "$build/icons" >/dev/null
 cp "$build/icons/MenuIcon.png" "$build/icons/MenuIcon@2x.png" "$app/Contents/Resources/"
 # The app icon: Assets.car for macOS 26 and later, AppIcon.icns for older.
