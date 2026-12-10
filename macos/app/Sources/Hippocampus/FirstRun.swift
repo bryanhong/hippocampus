@@ -15,8 +15,7 @@ enum FirstRunWindow {
             window = w
         }
         window?.center()
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        if let window { present(window) }
     }
 
     static func close() { window?.close() }

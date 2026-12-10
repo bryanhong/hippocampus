@@ -10,8 +10,7 @@ enum SettingsWindow {
     /// so it shows what's saved now and no message from last time.
     static func show() {
         if let w = window, w.isVisible {
-            NSApp.activate()
-            w.makeKeyAndOrderFront(nil)
+            present(w)
             return
         }
         let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: AppDelegate.model)))
@@ -20,8 +19,7 @@ enum SettingsWindow {
         w.isReleasedWhenClosed = false
         window = w
         w.center()
-        NSApp.activate()
-        w.makeKeyAndOrderFront(nil)
+        present(w)
     }
 }
 

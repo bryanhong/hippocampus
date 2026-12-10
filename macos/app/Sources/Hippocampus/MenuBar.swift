@@ -51,6 +51,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Brings one of the app's windows to the front. Menu actions run while
+/// the menu is still closing, and a menu-bar app (no Dock icon) asking to
+/// become active then is ignored, so the window opened behind everything
+/// and the first click seemed to do nothing. This waits for the menu to
+/// finish, then insists.
+@MainActor
+func present(_ window: NSWindow) {
+    DispatchQueue.main.async {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+    }
+}
+
 /// The menu's contents in a small window.
 @MainActor
 enum StatusWindow {
@@ -70,8 +84,7 @@ enum StatusWindow {
             window = w
         }
         window?.center()
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        if let window { present(window) }
     }
 }
 
