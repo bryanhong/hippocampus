@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS repos (
   path      text PRIMARY KEY,
   added_at  timestamptz NOT NULL DEFAULT now()
 );
+-- The name its doc sections are stored under (owner/repo), kept so a repo
+-- whose folder is no longer read still knows which sections are its own.
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS name text;
 CREATE TABLE IF NOT EXISTS senders (
   name     text PRIMARY KEY,
   last_ok  timestamptz NOT NULL
@@ -308,10 +311,21 @@ class DB:
             cur = await conn.execute("SELECT path FROM repos ORDER BY path")
             return [r[0] for r in await cur.fetchall()]
 
-    async def add_repo(self, path: str) -> bool:
+    async def add_repo(self, path: str, name: str | None) -> bool:
         async with self.pool.connection() as conn:
-            cur = await conn.execute("INSERT INTO repos (path) VALUES (%s) ON CONFLICT DO NOTHING", (path,))
+            cur = await conn.execute("INSERT INTO repos (path, name) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                                     (path, name))
             return cur.rowcount == 1
+
+    async def repo_names(self) -> dict[str, str | None]:
+        """path -> the name stored for it (None for repos added before names were kept)."""
+        async with self.pool.connection() as conn:
+            cur = await conn.execute("SELECT path, name FROM repos ORDER BY path")
+            return {p: n for p, n in await cur.fetchall()}
+
+    async def set_repo_name(self, path: str, name: str) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE repos SET name = %s WHERE path = %s", (name, path))
 
     async def remove_repo(self, path: str) -> bool:
         async with self.pool.connection() as conn:
