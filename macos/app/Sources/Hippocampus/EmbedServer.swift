@@ -13,7 +13,7 @@ import Network
 /// handled one at a time, on one queue, which also owns the Embedder.
 final class EmbedServer {
     /// The model's name and Ollama build digest. The vectors match that
-    /// build's (macos/llama/fetch-model), so the server keeps the vectors
+    /// build's (ModelStore.swift), so the server keeps the vectors
     /// it already stored under it.
     static let modelName = "embeddinggemma:300m"
     static let modelDigest = "85462619ee721b466c5927d109d4cb765861907d5417b9109caebc4e614679f1"

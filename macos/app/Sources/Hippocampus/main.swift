@@ -6,10 +6,14 @@ import Foundation
 //                                      Application Support, check pgvector,
 //                                      an HNSW index and the English parser,
 //                                      stop it
+//   Hippocampus fetch-model [--from FILE]
+//                                      put the embedding model in
+//                                      Application Support: from FILE, a
+//                                      local Ollama's copy, or a download
 //   Hippocampus serve-embeddings [--port N] [--model PATH]
 //                                      serve Ollama's /api/embed on
 //                                      127.0.0.1 (default port 11435) from
-//                                      the bundled model, until stopped
+//                                      that model, until stopped
 
 func say(_ s: String) {
     FileHandle.standardOutput.write(Data((s + "\n").utf8))
@@ -24,24 +28,35 @@ func option(_ name: String) -> String? {
 let bundle = Bundle.main.bundleURL
 let command = CommandLine.arguments.dropFirst().first ?? "check-postgres"
 
+/// ~/Library/Application Support/<name>; a test name until the real app
+/// exists, so nothing here collides with its data.
+func supportRoot() throws -> URL {
+    let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                              appropriateFor: nil, create: true)
+    let name = ProcessInfo.processInfo.environment["HIPPOCAMPUS_DATA_NAME"] ?? "hippocampus-test"
+    return support.appending(path: name, directoryHint: .isDirectory)
+}
+
+func modelStore() throws -> ModelStore {
+    ModelStore(dir: try supportRoot().appending(path: "models", directoryHint: .isDirectory))
+}
+
 switch command {
 case "check-postgres":
     checkPostgres()
+case "fetch-model":
+    fetchModel()
 case "serve-embeddings":
     serveEmbeddings()
 default:
-    say("unknown command \(command); use check-postgres or serve-embeddings")
+    say("unknown command \(command); use check-postgres, fetch-model or serve-embeddings")
     exit(2)
 }
 
 func checkPostgres() {
     let home = bundle.appending(path: "Contents/Postgres", directoryHint: .isDirectory)
     do {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
-        // A test name, so nothing here collides with the real app's data.
-        let name = ProcessInfo.processInfo.environment["HIPPOCAMPUS_DATA_NAME"] ?? "hippocampus-test"
-        let pg = Postgres(home: home, root: support.appending(path: name, directoryHint: .isDirectory))
+        let pg = Postgres(home: home, root: try supportRoot())
         say("bundle: \(bundle.path(percentEncoded: false))")
         say("data:   \(pg.data.path(percentEncoded: false))")
         say("socket: \(pg.socketPath) (\(pg.socketPath.utf8.count) of 103 bytes)")
@@ -70,11 +85,44 @@ func checkPostgres() {
     }
 }
 
+func fetchModel() {
+    let from = option("--from").map { URL(fileURLWithPath: $0) }
+    let t = Date()
+    var last = -1
+    let done = DispatchSemaphore(value: 0)
+    Task {
+        do {
+            let store = try modelStore()
+            let path = try await store.ensure(from: from) { stage in
+                switch stage {
+                case .checking(let what): say("checking \(what)")
+                case .relabeling: say("relabeling for llama.cpp")
+                case .downloading(let d, let total):
+                    let pct = total > 0 ? Int(d * 100 / total) : 0
+                    if pct / 10 != last / 10 {
+                        last = pct
+                        say("downloading \(pct)% (\(d >> 20) of \(total >> 20) MB)")
+                    }
+                }
+            }
+            say(String(format: "model:  %@ (%.1f s)", path.path(percentEncoded: false), Date().timeIntervalSince(t)))
+        } catch {
+            say("FAILED: \(error)")
+            exit(1)
+        }
+        done.signal()
+    }
+    done.wait()
+}
+
 func serveEmbeddings() {
     let port = UInt16(option("--port") ?? "11435") ?? 11435
-    let model = option("--model")
-        ?? bundle.appending(path: "Contents/Resources/model/embeddinggemma-300m.gguf").path(percentEncoded: false)
     do {
+        let store = try modelStore()
+        guard let model = option("--model") ?? (store.isReady ? store.model.path(percentEncoded: false) : nil) else {
+            say("FAILED: no model yet; run fetch-model first")
+            exit(1)
+        }
         let t = Date()
         let embedder = try Embedder(modelPath: model)
         say(String(format: "model:  loaded in %.2f s, %d dimensions", Date().timeIntervalSince(t), embedder.dimensions))

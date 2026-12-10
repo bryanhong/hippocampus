@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         // llama.cpp's own prebuilt XCFramework, pinned to the release whose
-        // embeddings were checked against Ollama's (macos/llama/fetch-model).
+        // embeddings were checked against Ollama's (ModelStore.swift).
         .binaryTarget(
             name: "llama",
             url: "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-xcframework.zip",

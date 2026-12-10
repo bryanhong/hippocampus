@@ -1,6 +1,14 @@
 """Rewrite Ollama's embeddinggemma GGUF with llama.cpp's labels: architecture
 gemma3 -> gemma-embedding, dense.0/dense.1 -> dense_2/dense_3, plus the
-dense_*_feat_* sizes llama.cpp checks. Tensor bytes are copied unchanged."""
+dense_*_feat_* sizes llama.cpp checks. Tensor bytes are copied unchanged.
+
+The app does this itself (GGUF.swift) and checks its output against the
+sha256 this script produced from Ollama's blob, 288d67d1... (pinned in
+ModelStore.swift). Kept as the reference: if the pinned model changes,
+run it to get the new hash.
+
+    uv run --with gguf==0.19.0 python3 relabel.py ollama-blob.gguf out.gguf
+"""
 import sys
 from gguf import GGUFReader, GGUFWriter, GGUFValueType
 
