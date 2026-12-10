@@ -342,6 +342,21 @@ def build_server(cfg: Config) -> FastMCP:
             if name and name != stored:
                 await db.set_repo_name(path, name)
             out[path] = (name or stored, name is not None)
+        # Repos indexed before names were kept, whose folder was already
+        # out of reach when they started to be: match each to its stored
+        # sections by folder name (owner/<folder> or <folder>), but only
+        # when exactly one unclaimed name fits, so nothing is guessed.
+        unnamed = [p for p, (n, _) in out.items() if n is None]
+        if unnamed:
+            claimed = {n for n, _ in out.values() if n}
+            candidates = [n for n in await db.doc_counts() if n not in claimed]
+            for path in unnamed:
+                base = os.path.basename(path.rstrip("/"))
+                fits = [n for n in candidates if n == base or n.endswith("/" + base)]
+                if len(fits) == 1:
+                    await db.set_repo_name(path, fits[0])
+                    out[path] = (fits[0], False)
+                    candidates.remove(fits[0])
         return out
 
     async def kept_names() -> list[str]:
