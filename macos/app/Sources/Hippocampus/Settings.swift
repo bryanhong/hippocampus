@@ -68,7 +68,8 @@ struct SettingsView: View {
             if working {
                 ProgressView().controlSize(.small)
             } else if let message {
-                Text(message).foregroundStyle(failed ? .red : .secondary)
+                Label(message, systemImage: failed ? "xmark.octagon.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(failed ? Color.red : Color.green)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
