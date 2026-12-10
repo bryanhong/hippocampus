@@ -1,7 +1,8 @@
 #!/bin/sh
-# Builds macos/build/Hippocampus.app: the Swift app plus the Postgres that
-# macos/postgres/build made, signed from the inside out with the hardened
-# runtime (which notarization requires).
+# Builds macos/build/Hippocampus.app: the Swift app, llama.cpp's framework,
+# the Postgres that macos/postgres/build made and the model that
+# macos/llama/fetch-model fetched, signed from the inside out with the
+# hardened runtime (which notarization requires).
 #
 #   macos/bundle                      sign with the first Developer ID
 #                                     Application identity, else Apple
@@ -25,6 +26,7 @@ app="$build/Hippocampus.app"
 id=io.github.bryanhong.hippocampus
 
 [ -d "$build/postgres/bin" ] || { echo "run macos/postgres/build first" >&2; exit 1; }
+[ -f "$build/model/embeddinggemma-300m.gguf" ] || { echo "run macos/llama/fetch-model first" >&2; exit 1; }
 
 if [ -z "${SIGN_IDENTITY:-}" ]; then
   ids=$(security find-identity -v -p codesigning)
@@ -37,9 +39,17 @@ swift build -c release --package-path "$here/app" >/dev/null
 bin=$(swift build -c release --package-path "$here/app" --show-bin-path)
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources/model"
 cp "$bin/Hippocampus" "$app/Contents/MacOS/Hippocampus"
+# SwiftPM also points the binary at its build folder; only the bundle's
+# Frameworks folder should be searched.
+otool -l "$app/Contents/MacOS/Hippocampus" | awk '/LC_RPATH/ {getline; getline; print $2}' \
+  | grep -v '^@' | while read -r p; do
+    install_name_tool -delete_rpath "$p" "$app/Contents/MacOS/Hippocampus"
+  done
+ditto "$bin/llama.framework" "$app/Contents/Frameworks/llama.framework"
 cp -R "$build/postgres" "$app/Contents/Postgres"
+cp "$build/model/embeddinggemma-300m.gguf" "$build/model/GEMMA_TERMS.txt" "$app/Contents/Resources/model/"
 version=$(git -C "$here" describe --tags --always 2>/dev/null | sed 's/^v//')
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,6 +77,8 @@ find "$app/Contents/Postgres" -type f | while read -r f; do
   file "$f" | grep -q Mach-O || continue
   codesign -f -s "$SIGN_IDENTITY" -o runtime $ts "$f" 2>&1 | grep -v "replacing existing signature" || true
 done
+codesign -f -s "$SIGN_IDENTITY" -o runtime $ts "$app/Contents/Frameworks/llama.framework" 2>&1 \
+  | grep -v "replacing existing signature" || true
 codesign -f -s "$SIGN_IDENTITY" -o runtime $ts -i "$id" "$app" 2>&1 | grep -v "replacing existing signature" || true
 codesign --verify --deep --strict "$app"
 echo "built $app ($(du -sh "$app" | cut -f1)), signed by: $SIGN_IDENTITY"

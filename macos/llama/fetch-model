@@ -1,0 +1,60 @@
+#!/bin/sh
+# Fetches the embedding model the app bundles, into macos/build/model:
+#
+#   embeddinggemma-300m.gguf   the model, relabeled for llama.cpp
+#   GEMMA_TERMS.txt            the Gemma license that comes with it
+#
+# It's the exact build hippocampus pins (lib/common.sh MODEL_BUILD): the
+# manifest is checked against that digest, each file against the manifest.
+# Ollama's GGUF labels the model "gemma3" and its two projection layers
+# dense.0/dense.1; llama.cpp wants "gemma-embedding" and dense_2/dense_3.
+# relabel.py renames them and copies every weight byte for byte, so the
+# vectors match the ones Ollama made (checked: cosine 0.99997 or better
+# on 300 stored passages, and every nearest neighbour the same).
+set -eu
+
+MODEL=embeddinggemma:300m
+MODEL_BUILD=85462619ee721b466c5927d109d4cb765861907d5417b9109caebc4e614679f1
+RELABELED_SHA256=288d67d100dbe0b8f07cf1f863e8362e1030ca50b7b5d8fc131440fb2cba677e
+GGUF_VERSION=0.19.0
+
+here=$(cd "$(dirname "$0")" && pwd)
+out="$here/../build/model"
+work=$(mktemp -d /tmp/hippocampus-model.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+registry=https://registry.ollama.ai/v2/library/${MODEL%%:*}
+mkdir -p "$out"
+
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+curl -fsS -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+  -o "$work/manifest.json" "$registry/manifests/${MODEL#*:}"
+[ "$(sha "$work/manifest.json")" = "$MODEL_BUILD" ] || {
+  echo "the registry's $MODEL is no longer build ${MODEL_BUILD%"${MODEL_BUILD#????????????}"}" >&2; exit 1; }
+
+layer() {  # the digest of the manifest layer of this media type
+  python3 -c 'import json, sys
+for l in json.load(open(sys.argv[1]))["layers"]:
+    if l["mediaType"] == "application/vnd.ollama.image." + sys.argv[2]: print(l["digest"])' "$work/manifest.json" "$1"
+}
+blob() {  # media type, destination
+  digest=$(layer "$1")
+  curl -fL --retry 3 -sS -o "$2" "$registry/blobs/$digest"
+  [ "sha256:$(sha "$2")" = "$digest" ] || { echo "$1 blob doesn't match $digest" >&2; exit 1; }
+}
+
+blob license "$out/GEMMA_TERMS.txt"
+if [ -n "$RELABELED_SHA256" ] && [ -f "$out/embeddinggemma-300m.gguf" ] \
+   && [ "$(sha "$out/embeddinggemma-300m.gguf")" = "$RELABELED_SHA256" ]; then
+  echo "model already here: $out/embeddinggemma-300m.gguf"
+  exit 0
+fi
+blob model "$work/ollama.gguf"
+uv run -q --with "gguf==$GGUF_VERSION" python3 "$here/relabel.py" "$work/ollama.gguf" "$work/relabeled.gguf"
+got=$(sha "$work/relabeled.gguf")
+if [ -n "$RELABELED_SHA256" ] && [ "$got" != "$RELABELED_SHA256" ]; then
+  echo "relabeled model is $got, expected $RELABELED_SHA256" >&2; exit 1
+fi
+[ -n "$RELABELED_SHA256" ] || echo "relabeled model sha256 $got (pin it in this script)"
+cp "$work/relabeled.gguf" "$out/embeddinggemma-300m.gguf"
+echo "fetched $MODEL ($MODEL_BUILD) into $out"
