@@ -188,7 +188,8 @@ func json(_ url: URL) -> [String: Any] {
     (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:]
 }
 func api(_ method: String, _ path: String, _ body: [String: Any]? = nil) -> [String: Any] {
-    let token = (try? String(contentsOf: root.appending(path: "token"), encoding: .utf8)) ?? ""
+    let token = sh([app.appending(path: "Contents/MacOS/Hippocampus").path, "token"], env: env).1
+        .trimmingCharacters(in: .whitespacesAndNewlines)
     var args = ["curl", "-s", "-m", "10", "-X", method, "-H", "@-"]
     if let body {
         args += ["-H", "Content-Type: application/json", "-d",
@@ -228,6 +229,9 @@ check(plugins.contains("hippocampus@hippocampus"), "the plugin is installed in t
 check(rules() == 9, "9 tool permission rules in the test Claude config")
 let conf = (try? String(contentsOf: xdg.appending(path: "hippocampus/config"), encoding: .utf8)) ?? ""
 check(conf.contains("APP=1") && conf.contains("URL=http://127.0.0.1:18765"), "the hooks' config says the app runs the server")
+check(!fm.fileExists(atPath: root.appending(path: "token").path), "no token file: the token is in the keychain")
+let (_, tokenOut) = sh([app.appending(path: "Contents/MacOS/Hippocampus").path, "token"], env: env)
+check(tokenOut.trimmingCharacters(in: .whitespacesAndNewlines).count == 64, "the token reads back from the keychain")
 if let d = find("firstrun.done") { press(d) }
 check(wait(5) { window("Set Up hippocampus") == nil }, "Done closes the setup window")
 
@@ -293,6 +297,7 @@ _ = wait(20) { running().isEmpty }
 check(wait(10) { leftovers() == 0 }, "quits cleanly again")
 
 if !keep {
+    sh([app.appending(path: "Contents/MacOS/Hippocampus").path, "delete-token"], env: env)
     try? fm.removeItem(at: root)
     try? fm.removeItem(at: tmp)
 }

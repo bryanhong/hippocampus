@@ -11,7 +11,6 @@ import Foundation
 ///   <root>/repos/<name>      links to the folders repos are read from
 ///   <root>/roots.json        {"<name>": "<that folder's path>"}
 ///   <root>/memory            links to memory folders outside ~/.claude
-///   <root>/token             the server's bearer token (0600)
 ///   <root>/logs/*.log        server and collector output
 final class Stack {
     struct Settings {
@@ -42,18 +41,8 @@ final class Stack {
     var launcher: String { bundle.appending(path: "Contents/Resources/launch.py").path(percentEncoded: false) }
     var logs: URL { root.appending(path: "logs", directoryHint: .isDirectory) }
 
-    func token() throws -> String {
-        let file = root.appending(path: "token")
-        if let t = try? String(contentsOf: file, encoding: .utf8), !t.isEmpty { return t }
-        var bytes = [UInt8](repeating: 0, count: 32)
-        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw Postgres.Failure(description: "couldn't make a token")
-        }
-        let t = bytes.map { String(format: "%02x", $0) }.joined()
-        FileManager.default.createFile(atPath: file.path(percentEncoded: false), contents: Data(t.utf8),
-                                       attributes: [.posixPermissions: 0o600])
-        return t
-    }
+    /// The server's token (Token.swift: the login keychain).
+    func token() throws -> String { try Token.get(root: root) }
 
     /// Starts Postgres and the Python processes. The embedding server is
     /// started by the caller, before this.

@@ -67,8 +67,14 @@ case "run-stack":
     runStack()
 case "setup":
     setupCommand()
+case "token":
+    // For tests and troubleshooting: the server's token, from the keychain.
+    do { say(try Token.get(root: try supportRoot())) } catch { say("FAILED: \(error)"); exit(1) }
+case "delete-token":
+    // For tests: removes this data folder's token from the keychain.
+    if let root = try? supportRoot() { Token.delete(root: root) }
 default:
-    say("unknown command \(command!); use check-postgres, fetch-model, serve-embeddings, run-stack or setup")
+    say("unknown command \(command!); use check-postgres, fetch-model, serve-embeddings, run-stack, setup, token or delete-token")
     exit(2)
 }
 
