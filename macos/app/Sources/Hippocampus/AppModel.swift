@@ -161,6 +161,24 @@ final class AppModel: ObservableObject {
         return indexed.compactMap { $0["path"] as? String }.filter { $0 == folder || $0.hasPrefix(folder + "/") }
     }
 
+    /// Forgets a conversation (POST /forget); returns how many exchanges
+    /// were deleted.
+    func forget(_ sessionID: String) async throws -> Int {
+        let data = try await request("POST", "/forget", json: ["session_id": sessionID])
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let n = json?["exchanges_deleted"] as? Int else {
+            throw Setup.Failure(description: json?["error"] as? String ?? "the server didn't say")
+        }
+        return n
+    }
+
+    /// Session IDs already forgotten, or none when the server isn't running.
+    func forgottenIDs() async -> Set<String> {
+        guard isRunning, let data = try? await request("GET", "/forgotten"),
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return Set(list.compactMap { $0["session_id"] as? String })
+    }
+
     /// Removes a repo from the index: it leaves the list and its stored
     /// sections go. The repo's own files aren't touched.
     func unindex(_ path: String) async throws {

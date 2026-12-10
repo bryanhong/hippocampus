@@ -65,6 +65,17 @@ struct SettingsView: View {
                 .padding(4)
             }
 
+            GroupBox("Conversations") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Take a conversation out of hippocampus for good. Claude can't do this; only you can.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("Forget a Conversation…") { ForgetWindow.show() }
+                        .accessibilityIdentifier("settings.forget")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+            }
+
             HStack {
                 Text("Data: \(shortPath(model.root.path(percentEncoded: false)))")
                     .font(.callout).foregroundStyle(.secondary)

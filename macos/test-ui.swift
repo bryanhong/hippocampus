@@ -74,10 +74,16 @@ guard fm.fileExists(atPath: app.path) else {
 }
 
 func running() -> [NSRunningApplication] { NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) }
+/// Processes whose executable is inside the app (the app, Postgres,
+/// Python): by executable path, not command line, so a shell that merely
+/// mentions the app doesn't count.
 func leftovers() -> Int {
-    let (_, out) = sh(["pgrep", "-f", "hippocampus-uitest|MacOS/Hippocampus"])
-    return out.split(separator: "\n").count
+    let (_, out) = sh(["ps", "-axo", "pid=,comm="])
+    let mine = out.split(separator: "\n").filter { $0.contains("Hippocampus.app/Contents/") }
+    lastLeftovers = mine.joined(separator: "\n")
+    return mine.count
 }
+var lastLeftovers = ""
 
 if !running().isEmpty {
     print("Quitting the running hippocampus app (it would share ports with the test).")
@@ -98,6 +104,22 @@ try "# Alpha\n\nThe alpha repo describes how the night ferry loads bicycles.\n".
 sh(["git", "-C", alpha.path, "init", "-q"])
 sh(["git", "-C", alpha.path, "add", "README.md"])
 sh(["git", "-C", alpha.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "Add README"])
+// A conversation for the collector to pick up, and for Forget to forget.
+let sid = "0badc0de-1111-4222-8333-444455556666"
+let convo = claudeDir.appending(path: "projects/-tmp-hippocampus-uitest")
+try fm.createDirectory(at: convo, withIntermediateDirectories: true)
+let lines: [[String: Any]] = [
+    ["type": "user", "uuid": "u-1", "sessionId": sid, "timestamp": "2026-12-10T10:00:00Z", "cwd": repos.path,
+     "message": ["role": "user", "content": "How do I tune the harpsichord before the recital?"]],
+    ["type": "assistant", "uuid": "a-1", "message": ["role": "assistant", "content": [["type": "text", "text": "Start from A and tune by fifths."]]]],
+    ["type": "user", "uuid": "u-2", "sessionId": sid, "timestamp": "2026-12-10T10:01:00Z", "cwd": repos.path,
+     "message": ["role": "user", "content": "And the bass strings?"]],
+    ["type": "assistant", "uuid": "a-2", "message": ["role": "assistant", "content": [["type": "text", "text": "Octaves down from the tuned middle."]]]],
+]
+let transcript = convo.appending(path: "\(sid).jsonl")
+try lines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+    .joined(separator: "\n").appending("\n").write(to: transcript, atomically: true, encoding: .utf8)
+
 let models = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HIPPOCAMPUS_TEST_MODELS"]
                  ?? support.appending(path: "hippocampus-test/models").path)
 if fm.fileExists(atPath: models.path) {
@@ -270,6 +292,35 @@ if let t = find("settings.allowTools") { press(t) }
 check(wait(5) { rules() == 0 }, "turning off the everyday tools removes the rules")
 if let t = find("settings.allowTools") { press(t) }
 check(wait(5) { rules() == 9 }, "turning them on adds them back")
+func stored(_ source: String) -> Int {
+    ((api("GET", "/status")["stored"] as? [String: Any])?[source] as? [String: Any])?["items"] as? Int ?? 0
+}
+step("Forget a conversation")
+check(wait(60) { stored("conversation") >= 2 }, "the test conversation was collected (2 exchanges)")
+if let f = find("settings.forget") { press(f) }
+check(wait(5) { window("Forget a Conversation") != nil }, "Forget a Conversation… opens its window")
+check(wait(10) { find("forget.button.\(sid)") != nil }, "the test conversation is listed")
+check(texts(window("Forget a Conversation")!).contains { $0.contains("tune the harpsichord") }, "it shows what was typed first")
+if let s = find("forget.search") {
+    AXUIElementSetAttributeValue(s, kAXValueAttribute as CFString, "nothing like this" as CFString)
+    check(wait(3) { find("forget.button.\(sid)") == nil }, "search filters the list")
+    AXUIElementSetAttributeValue(s, kAXValueAttribute as CFString, "harpsichord" as CFString)
+    check(wait(3) { find("forget.button.\(sid)") != nil }, "search finds it by what was typed")
+}
+if let b = find("forget.button.\(sid)") { press(b) }
+check(wait(5) { button("Forget") != nil }, "Forget… asks first")
+let trashBox = windows().flatMap { all($0) }.first { role($0) == "AXCheckBox" && (title($0) ?? "").contains("Trash") }
+check(trashBox != nil, "it offers to move the transcript to the Trash (left off here)")
+if let b = button("Forget") { press(b) }
+check(wait(10) { label("forget.message")?.contains("2 exchanges deleted") ?? false }, "it says 2 exchanges were deleted")
+check(wait(5) { find("forget.done.\(sid)") != nil }, "the row now says Forgotten")
+let forgottenList = sh(["curl", "-s", "-H", "@-", "http://127.0.0.1:18765/forgotten"],
+                       input: "Authorization: Bearer \(sh([app.appending(path: "Contents/MacOS/Hippocampus").path, "token"], env: env).1.trimmingCharacters(in: .whitespacesAndNewlines))\n").1
+check(forgottenList.contains(sid), "the server lists it as forgotten")
+check(stored("conversation") == 0, "its exchanges are gone from hippocampus")
+check(fm.fileExists(atPath: transcript.path), "the transcript file is still there (Trash wasn't ticked)")
+if let w = window("Forget a Conversation"), let close = attr(w, kAXCloseButtonAttribute) { press(close as! AXUIElement) }
+
 if let w = window("hippocampus Settings"), let close = attr(w, kAXCloseButtonAttribute) {
     press(close as! AXUIElement)
 }
@@ -286,7 +337,7 @@ sh(["open", app.path])
 check(wait(5) { window("hippocampus") != nil }, "opening the app again shows the status window")
 _ = menu(press: "Quit hippocampus")
 check(wait(20) { running().isEmpty }, "Quit quits")
-check(wait(10) { leftovers() == 0 }, "nothing left running (Postgres, server, collector)")
+check(wait(10) { leftovers() == 0 }, "nothing left running (Postgres, server, collector)" + (lastLeftovers.isEmpty ? "" : ": " + lastLeftovers.replacingOccurrences(of: "\n", with: " | ").prefix(300)))
 
 step("Second launch")
 if let p2 = launch() { pid = p2 }
@@ -294,7 +345,7 @@ check(!wait(4) { window("Set Up hippocampus") != nil }, "no setup window once se
 check(wait(30) { menu().contains("hippocampus is running") }, "it starts on its own")
 _ = menu(press: "Quit hippocampus")
 _ = wait(20) { running().isEmpty }
-check(wait(10) { leftovers() == 0 }, "quits cleanly again")
+check(wait(10) { leftovers() == 0 }, "quits cleanly again" + (lastLeftovers.isEmpty ? "" : ": " + lastLeftovers.replacingOccurrences(of: "\n", with: " | ").prefix(300)))
 
 if !keep {
     sh([app.appending(path: "Contents/MacOS/Hippocampus").path, "delete-token"], env: env)
