@@ -6,17 +6,22 @@ import SwiftUI
 enum SettingsWindow {
     private static var window: NSWindow?
 
+    /// Brings the window forward if it's open; otherwise opens a fresh one,
+    /// so it shows what's saved now and no message from last time.
     static func show() {
-        if window == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: AppDelegate.model)))
-            w.title = "hippocampus Settings"
-            w.styleMask = [.titled, .closable]
-            w.isReleasedWhenClosed = false
-            window = w
+        if let w = window, w.isVisible {
+            NSApp.activate()
+            w.makeKeyAndOrderFront(nil)
+            return
         }
-        window?.center()
+        let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: AppDelegate.model)))
+        w.title = "hippocampus Settings"
+        w.styleMask = [.titled, .closable]
+        w.isReleasedWhenClosed = false
+        window = w
+        w.center()
         NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        w.makeKeyAndOrderFront(nil)
     }
 }
 
@@ -151,9 +156,17 @@ struct SettingsView: View {
         }
     }
 
+    /// Shows a result under the settings. Success fades after 5 seconds;
+    /// an error stays until the next change.
     private func say(_ error: Error?, _ text: String?) {
         working = false
         failed = error != nil
-        message = error.map { "Couldn't do that: \($0)" } ?? text
+        let shown = error.map { "Couldn't do that: \($0)" } ?? text
+        message = shown
+        guard error == nil else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if message == shown { withAnimation { message = nil } }
+        }
     }
 }
