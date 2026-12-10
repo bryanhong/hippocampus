@@ -6,6 +6,8 @@
         {"dir": the Docker install's folder, or null}
     python3 -I -B setup.py install < {"claude", "source", "market", "url", "token", "allow"}
         {"ok": bool, "steps": [...], "error": "..."}
+    python3 -I -B setup.py allow on|off
+        {"ok": bool, "steps": [...], "error": "..."}   (the permission rules only)
 
 install copies the plugin bundled in the app (source) to a folder that
 stays put across app updates (market), adds that folder as the
@@ -157,6 +159,12 @@ if __name__ == "__main__":
         out = existing_install()
     elif cmd == "install":
         out = install(json.load(sys.stdin))
+    elif cmd == "allow" and len(sys.argv) > 2:
+        try:
+            changed = allow(sys.argv[2] == "on")
+            out = {"ok": True, "steps": [changed] if changed else []}
+        except Exception as e:
+            out = {"ok": False, "steps": [], "error": str(e)}
     else:
-        sys.exit("usage: setup.py find-claude | existing-install | install < options.json")
+        sys.exit("usage: setup.py find-claude | existing-install | install < options.json | allow on|off")
     print(json.dumps(out))

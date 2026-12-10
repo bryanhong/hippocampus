@@ -83,15 +83,7 @@ struct FirstRunView: View {
                 Text("Claude can index the docs of git repos in these folders, when you ask it to. macOS will ask once to let hippocampus read a folder like Documents; that's what it's for. Conversations and memory are read from ~/.claude either way.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                ForEach(folders, id: \.self) { f in
-                    HStack {
-                        Image(systemName: "folder")
-                        Text(shortPath(f))
-                        Spacer()
-                        Button("Remove") { folders.removeAll { $0 == f } }
-                    }
-                }
-                Button("Add Folder…") { addFolder() }
+                FolderList(folders: $folders)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(4)
@@ -173,21 +165,6 @@ struct FirstRunView: View {
         }
     }
 
-    private func addFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = "Add"
-        panel.message = "Choose folders that hold git repos"
-        guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            let p = url.path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let path = "/" + p
-            if !folders.contains(path) { folders.append(path) }
-        }
-    }
-
     private func setUp() {
         guard let claude = checks?.claude else { return }
         working = true
@@ -223,4 +200,39 @@ func shortPath(_ p: String) -> String {
     let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
     let h = home.hasSuffix("/") ? String(home.dropLast()) : home
     return p.hasPrefix(h + "/") ? "~" + p.dropFirst(h.count) : p
+}
+
+/// The folders repos can be indexed from, with Add and Remove; first run
+/// and Settings both use it.
+struct FolderList: View {
+    @Binding var folders: [String]
+
+    var body: some View {
+        ForEach(folders, id: \.self) { f in
+            HStack {
+                Image(systemName: "folder")
+                Text(shortPath(f))
+                Spacer()
+                Button("Remove") { folders.removeAll { $0 == f } }
+            }
+        }
+        if folders.isEmpty {
+            Text("No folders yet.").foregroundStyle(.secondary)
+        }
+        Button("Add Folder…") { add() }
+    }
+
+    private func add() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add"
+        panel.message = "Choose folders that hold git repos"
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            let path = "/" + url.path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !folders.contains(path) { folders.append(path) }
+        }
+    }
 }

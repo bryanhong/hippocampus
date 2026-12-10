@@ -98,7 +98,6 @@ final class LoginItem: ObservableObject {
 
 struct MenuContent: View {
     @ObservedObject var model: AppModel
-    @StateObject private var login = LoginItem()
 
     var body: some View {
         Text(headline)
@@ -127,9 +126,9 @@ struct MenuContent: View {
                 .disabled(model.isBusy)
         }
         Button("Open Logs") { model.openLogs() }
-        Toggle("Start at Login", isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
-        if let problem = login.problem {
-            Text("Couldn't change Start at Login: \(problem)")
+        if !model.needsSetup {
+            Button("Settings…") { SettingsWindow.show() }
+                .keyboardShortcut(",")
         }
         Divider()
         Button("Quit hippocampus") { NSApplication.shared.terminate(nil) }

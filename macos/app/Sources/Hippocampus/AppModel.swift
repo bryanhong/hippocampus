@@ -141,6 +141,37 @@ final class AppModel: ObservableObject {
         needsSetup = false
     }
 
+    // MARK: settings
+
+    /// Takes effect right away: the server and collector read the folder
+    /// list on every pass.
+    func updateFolders(_ folders: [String]) throws {
+        var c = setup.load()
+        c.folders = folders
+        try setup.save(c)
+        try setup.applyFolders(folders)
+    }
+
+    func updateAllowTools(_ on: Bool) async throws -> [String] {
+        var c = setup.load()
+        c.allowTools = on
+        try setup.save(c)
+        let setup = setup
+        return try await Task.detached { try setup.setAllowTools(on) }.value
+    }
+
+    /// Claude Code again: the plugin, its address and token, and the rules.
+    func setUpClaudeCodeAgain() async throws -> [String] {
+        let setup = setup, url = serverURL, allow = setup.load().allowTools
+        let token = try Stack(bundle: Bundle.main.bundleURL, root: root, settings: settings).token()
+        return try await Task.detached {
+            guard let claude = setup.checks().claude else {
+                throw Setup.Failure(description: "Claude Code isn't installed")
+            }
+            return try setup.installPlugin(claude: claude, url: url, token: token, allowTools: allow)
+        }.value
+    }
+
     func stop() {
         guard isRunning else { return }
         phase = .stopping

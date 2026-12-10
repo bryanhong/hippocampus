@@ -100,6 +100,13 @@ struct Setup {
         return steps
     }
 
+    /// Adds or removes the permission rules for the everyday tools.
+    func setAllowTools(_ on: Bool) throws -> [String] {
+        let r = try runSetup(["allow", on ? "on" : "off"])
+        guard r["ok"] as? Bool == true else { throw Failure(description: r["error"] as? String ?? "failed") }
+        return r["steps"] as? [String] ?? []
+    }
+
     private func runSetup(_ args: [String], stdin: Data? = nil) throws -> [String: Any] {
         let p = Process()
         p.executableURL = python
