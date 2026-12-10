@@ -40,11 +40,25 @@ final class EmbedServer {
         queue.sync { embedder = nil }
     }
 
+    /// start(), waiting until it's listening or has failed.
+    func startAndWait() throws {
+        let done = DispatchSemaphore(value: 0)
+        var failure: Error?
+        start { error in
+            failure = error
+            done.signal()
+        }
+        done.wait()
+        if let failure { throw failure }
+    }
+
     func start(ready: @escaping (Error?) -> Void) {
+        var reported = false
         listener.stateUpdateHandler = { state in
+            guard !reported else { return }
             switch state {
-            case .ready: ready(nil)
-            case .failed(let e): ready(e)
+            case .ready: reported = true; ready(nil)
+            case .failed(let e): reported = true; ready(e)
             default: break
             }
         }

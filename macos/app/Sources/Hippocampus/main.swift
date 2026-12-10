@@ -1,8 +1,9 @@
 import Foundation
 
-// Prototype, until the menu-bar app exists:
+// With no command (opened from Finder or at login) it's the menu-bar app.
+// The commands are for building and testing:
 //
-//   Hippocampus [check-postgres]       start the bundled Postgres under
+//   Hippocampus check-postgres         start the bundled Postgres under
 //                                      Application Support, check pgvector,
 //                                      an HNSW index and the English parser,
 //                                      stop it
@@ -33,7 +34,8 @@ let bundle = Bundle.main.bundleURL
 // Declared before the commands run: top-level code runs in order, and a
 // global declared below the switch wouldn't exist yet when it's used.
 var signalSources: [DispatchSourceSignal] = []
-let command = CommandLine.arguments.dropFirst().first ?? "check-postgres"
+// Older macOS passes a -psn_ argument to apps it opens; it isn't a command.
+let command = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-psn") })
 
 /// ~/Library/Application Support/<name>; a test name until the real app
 /// exists, so nothing here collides with its data.
@@ -49,6 +51,8 @@ func modelStore() throws -> ModelStore {
 }
 
 switch command {
+case nil:
+    HippocampusApp.main()
 case "check-postgres":
     checkPostgres()
 case "fetch-model":
@@ -58,7 +62,7 @@ case "serve-embeddings":
 case "run-stack":
     runStack()
 default:
-    say("unknown command \(command); use check-postgres, fetch-model, serve-embeddings or run-stack")
+    say("unknown command \(command!); use check-postgres, fetch-model, serve-embeddings or run-stack")
     exit(2)
 }
 
