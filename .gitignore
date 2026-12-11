@@ -6,3 +6,7 @@ __pycache__/
 .repos
 .memory
 .roots.json
+
+# The Mac app's build output
+macos/build/
+macos/app/.build/

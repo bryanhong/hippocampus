@@ -17,7 +17,10 @@ def main() -> None:
         # stored conversation through localhost.
         sys.exit("TOKEN is unset. Run ./install, which writes it to .env.")
     app = Guard(build_server(cfg).http_app(), cfg.token, cfg.allowed_hosts)
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), log_level="info")
+    # In Docker the container listens on every interface and compose
+    # publishes it on 127.0.0.1 only; the Mac app sets HOST=127.0.0.1.
+    uvicorn.run(app, host=os.environ.get("HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "8000")),
+                log_level="info")
 
 
 if __name__ == "__main__":

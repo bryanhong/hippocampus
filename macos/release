@@ -1,0 +1,64 @@
+#!/bin/sh
+# Builds a release of the Mac app: both kinds of Mac, notarized, zipped.
+#
+#   macos/release [--allow-dirty]
+#
+# into macos/build/release/:
+#   hippocampus-<version>-apple-silicon.zip   Apple silicon, macOS 15 or later
+#   hippocampus-<version>-intel.zip           Intel, macOS 13.3 or later
+#   SHA256SUMS
+#
+# The version is plugin.json's. Postgres is built if it isn't yet (it
+# rarely changes); Python is always rebuilt, since the server's code ships
+# inside it. Each zip is checked the way a download is: Gatekeeper on a
+# quarantined copy. Nothing is published; it prints the gh command that
+# would. It wants a clean working tree, so a release matches a commit.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+out="$here/build/release"
+version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo/plugin/.claude-plugin/plugin.json")
+
+if [ "${1:-}" != --allow-dirty ] && [ -n "$(git -C "$repo" status --porcelain)" ]; then
+  echo "There are uncommitted changes; commit them first (or --allow-dirty for a trial build)." >&2
+  exit 1
+fi
+commit=$(git -C "$repo" rev-parse --short HEAD)
+echo "hippocampus $version, from $commit"
+rm -rf "$out"
+mkdir -p "$out"
+
+for arch in arm64 x86_64; do
+  case "$arch" in arm64) kind=apple-silicon ;; x86_64) kind=intel ;; esac
+  echo "== $kind"
+  [ -d "$here/build/$arch/postgres/bin" ] || ARCH=$arch "$here/postgres/build"
+  ARCH=$arch "$here/python/build" | tail -1
+  ARCH=$arch "$here/bundle" --notarize | grep -E "^built|status:|notarized"
+  app="$here/build/$arch/Hippocampus.app"
+  zip="$out/hippocampus-$version-$kind.zip"
+  ditto -c -k --keepParent "$app" "$zip"
+
+  # As a download: quarantined, unzipped, assessed by Gatekeeper.
+  check=$(mktemp -d /tmp/hippocampus-release.XXXXXX)
+  cp "$zip" "$check/"
+  xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$check/$(basename "$zip")"
+  (cd "$check" && ditto -x -k "$(basename "$zip")" . \
+     && spctl -a -vv -t exec Hippocampus.app 2>&1 | grep -q "source=Notarized Developer ID") \
+    || { echo "Gatekeeper doesn't accept $zip" >&2; rm -rf "$check"; exit 1; }
+  got=$(lipo -archs "$check/Hippocampus.app/Contents/MacOS/Hippocampus")
+  shown=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$check/Hippocampus.app/Contents/Info.plist")
+  rm -rf "$check"
+  [ "$got" = "$arch" ] && [ "$shown" = "$version" ] \
+    || { echo "$zip holds $got, version $shown; expected $arch, $version" >&2; exit 1; }
+  echo "   $(basename "$zip"): $(du -h "$zip" | cut -f1), notarized, Gatekeeper accepts it"
+done
+
+(cd "$out" && shasum -a 256 ./*.zip | sed 's| \./| |' > SHA256SUMS)
+echo
+cat "$out/SHA256SUMS"
+cat <<EOF
+
+To publish (after pushing and tagging v$version):
+  gh release create v$version --title "hippocampus $version" --notes-file <notes> \\
+    "$out/hippocampus-$version-apple-silicon.zip" "$out/hippocampus-$version-intel.zip" "$out/SHA256SUMS"
+EOF

@@ -1,0 +1,136 @@
+#!/bin/sh
+# Builds macos/build/<arch>/Hippocampus.app (ARCH: arm64, the default on
+# Apple silicon, or x86_64 for Intel Macs; one app per kind of Mac): the Swift app, llama.cpp's framework,
+# the Postgres that macos/postgres/build made and the Python that
+# macos/python/build made, signed from the inside
+# out with the hardened runtime (which notarization requires). The
+# embedding model isn't bundled; the app fetches it on first run.
+#
+#   macos/bundle                      sign with the first Developer ID
+#                                     Application identity, else Apple
+#                                     Development (runs here only)
+#   SIGN_IDENTITY="..." macos/bundle  sign with that identity
+#   SIGN_IDENTITY=- macos/bundle      sign ad hoc
+#   macos/bundle --notarize           also send it to Apple's notary
+#                                     service and staple the ticket, so
+#                                     it opens on any Mac after a download.
+#                                     Needs a Developer ID and a saved
+#                                     notarytool login (NOTARY_PROFILE,
+#                                     default hippocampus-notary).
+set -eu
+
+notarize=0
+[ "${1:-}" = "--notarize" ] && notarize=1
+
+here=$(cd "$(dirname "$0")" && pwd)
+build="$here/build"
+ARCH="${ARCH:-$(uname -m)}"
+case "$ARCH" in arm64|x86_64) ;; *) echo "ARCH is arm64 or x86_64" >&2; exit 2 ;; esac
+out="$build/$ARCH"
+# The oldest macOS each build runs on, which Package.swift builds for.
+# Intel keeps 13.3 for older Intel Macs (llama.cpp's framework needs 13.3);
+# Apple silicon needs 15: built for 13.3, llama.cpp's Metal code there
+# chose GPU kernels its library doesn't have and crashed.
+case "$ARCH" in arm64) MIN_MACOS=15.0 ;; x86_64) MIN_MACOS=13.3 ;; esac
+export HIPPOCAMPUS_MIN_MACOS="$MIN_MACOS"
+app="$out/Hippocampus.app"
+id=io.github.bryanhong.hippocampus
+
+[ -d "$out/postgres/bin" ] || { echo "run ARCH=$ARCH macos/postgres/build first" >&2; exit 1; }
+[ -x "$out/python/bin/python3" ] || { echo "run ARCH=$ARCH macos/python/build first" >&2; exit 1; }
+
+if [ -z "${SIGN_IDENTITY:-}" ]; then
+  ids=$(security find-identity -v -p codesigning)
+  SIGN_IDENTITY=$(printf '%s\n' "$ids" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
+  [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY=$(printf '%s\n' "$ids" | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
+  [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY=-
+fi
+
+# No manifest cache: Package.swift reads HIPPOCAMPUS_MIN_MACOS, which a
+# cached manifest wouldn't see change between the two builds.
+swift build -c release --arch "$ARCH" --manifest-cache none --package-path "$here/app" >/dev/null
+bin=$(swift build -c release --arch "$ARCH" --manifest-cache none --package-path "$here/app" --show-bin-path)
+built_min=$(otool -l "$bin/Hippocampus" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+[ "$built_min" = "$MIN_MACOS" ] || { echo "the app was built for macOS $built_min, not $MIN_MACOS" >&2; exit 1; }
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+cp "$bin/Hippocampus" "$app/Contents/MacOS/Hippocampus"
+# SwiftPM also points the binary at its build folder; only the bundle's
+# Frameworks folder should be searched.
+otool -l "$app/Contents/MacOS/Hippocampus" | awk '/LC_RPATH/ {getline; getline; print $2}' \
+  | grep -v '^@' | while read -r p; do
+    install_name_tool -delete_rpath "$p" "$app/Contents/MacOS/Hippocampus"
+  done
+ditto "$bin/llama.framework" "$app/Contents/Frameworks/llama.framework"
+# llama.cpp ships both kinds of Mac in one file; keep this one's.
+lipo "$app/Contents/Frameworks/llama.framework/Versions/A/llama" -thin "$ARCH" \
+  -output "$app/Contents/Frameworks/llama.framework/Versions/A/llama"
+cp -R "$out/postgres" "$app/Contents/Postgres"
+cp -R "$out/python" "$app/Contents/Python"
+mkdir -p "$app/Contents/Resources"
+cp "$here/app/Resources/launch.py" "$here/app/Resources/setup.py" "$app/Contents/Resources/"
+# The Claude Code plugin and its marketplace file, which first run installs.
+mkdir -p "$app/Contents/Resources/claude-plugin"
+cp -R "$here/../.claude-plugin" "$here/../plugin" "$app/Contents/Resources/claude-plugin/"
+swift "$here/icons/make-icons.swift" "$build/icons" >/dev/null
+cp "$build/icons/MenuIcon.png" "$build/icons/MenuIcon@2x.png" "$app/Contents/Resources/"
+# The app icon: Assets.car for macOS 26 and later, AppIcon.icns for older.
+xcrun actool "$build/icons/AppIcon.icon" --compile "$app/Contents/Resources" --platform macosx \
+  --minimum-deployment-target "$MIN_MACOS" --app-icon AppIcon \
+  --output-partial-info-plist "$build/icons/partial.plist" >/dev/null
+# The release version is the plugin's (plugin.json), which hippocampus
+# releases already go by; the build number counts commits.
+version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$here/../plugin/.claude-plugin/plugin.json")
+buildnum=$(git -C "$here" rev-list --count HEAD 2>/dev/null || echo 1)
+cat > "$app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>$id</string>
+  <key>CFBundleName</key><string>hippocampus</string>
+  <key>CFBundleExecutable</key><string>Hippocampus</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version:-0}</string>
+  <key>CFBundleVersion</key><string>${buildnum:-1}</string>
+  <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+EOF
+
+# Inside out: every bundled binary and library, then the app. A secure
+# timestamp only with a Developer ID (notarization wants one; it needs
+# Apple's server, so it's skipped for local builds).
+ts=""
+case "$SIGN_IDENTITY" in "Developer ID"*) ts=--timestamp ;; esac
+# Postgres and Python: every binary, library and extension module, in
+# batches (a Developer ID signature with a timestamp asks Apple's server
+# each time, so one call per file would be slow).
+find "$app/Contents/Postgres" "$app/Contents/Python" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) \
+  | while read -r f; do file "$f" | grep -q Mach-O && printf '%s\0' "$f"; done \
+  | xargs -0 -n 40 codesign -f -s "$SIGN_IDENTITY" -o runtime $ts 2>&1 | grep -v "replacing existing signature" || true
+codesign -f -s "$SIGN_IDENTITY" -o runtime $ts "$app/Contents/Frameworks/llama.framework" 2>&1 \
+  | grep -v "replacing existing signature" || true
+codesign -f -s "$SIGN_IDENTITY" -o runtime $ts -i "$id" "$app" 2>&1 | grep -v "replacing existing signature" || true
+codesign --verify --deep --strict "$app"
+echo "built $app ($(du -sh "$app" | cut -f1)), signed by: $SIGN_IDENTITY"
+
+[ "$notarize" = 1 ] || exit 0
+[ -n "$ts" ] || { echo "notarizing needs a Developer ID Application identity" >&2; exit 1; }
+zip="$out/Hippocampus-notarize.zip"
+rm -f "$zip"
+ditto -c -k --keepParent "$app" "$zip"
+result=$(xcrun notarytool submit "$zip" --keychain-profile "${NOTARY_PROFILE:-hippocampus-notary}" --wait 2>&1)
+echo "$result" | grep -E "id:|status:" | sort -u
+if ! echo "$result" | grep -q "status: Accepted"; then
+  sub=$(echo "$result" | sed -n 's/^ *id: //p' | head -1)
+  [ -n "$sub" ] && xcrun notarytool log "$sub" --keychain-profile "${NOTARY_PROFILE:-hippocampus-notary}" >&2
+  exit 1
+fi
+rm -f "$zip"
+xcrun stapler staple -q "$app"
+echo "notarized and stapled"

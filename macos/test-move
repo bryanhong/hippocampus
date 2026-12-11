@@ -1,0 +1,180 @@
+#!/bin/sh
+# Tests moving a Docker install into the Mac app, end to end. Run after
+# macos/bundle, with Docker Desktop running:
+#
+#   macos/test-move [--keep]
+#
+# It makes a throwaway Docker install of this repo's main branch
+# (HIPPOCAMPUS_TEST_DOCKER_BRANCH for another) under
+# /tmp/hippo-movetest with a fake HOME (its own ~/.claude and ~/.config,
+# compose project hippocampus-movetest, port 18800), so nothing real is
+# read or changed; the app side uses its own data folder
+# (hippocampus-movetest) with the model linked from the app's own.
+# Then: a move that fails on purpose (Docker must be running again and
+# the app left empty), the real move through the setup window (same
+# search results, nothing re-embedded or resent, the plugin switched
+# over), and removing the Docker install from Settings. The windows are
+# driven by test-ui.swift --move / --remove-docker (Accessibility
+# permission needed, as for macos/test-ui.swift). --keep leaves everything for a look afterwards.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+T=/tmp/hippo-movetest
+H=$T/home
+ARCH="${ARCH:-$(uname -m)}"   # which build (macos/build/<arch>/); x86_64 runs under Rosetta here
+export ARCH
+A="$here/build/$ARCH/Hippocampus.app/Contents/MacOS/Hippocampus"
+R="$HOME/Library/Application Support/hippocampus-movetest"
+MODELS="${HIPPOCAMPUS_TEST_MODELS:-}"
+for d in hippocampus hippocampus-test; do   # a model already on this Mac
+  [ -n "$MODELS" ] || [ ! -f "$HOME/Library/Application Support/$d/models/embeddinggemma-300m.verified" ] \
+    || MODELS="$HOME/Library/Application Support/$d/models"
+done
+export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
+fails=0
+ok() { printf '  ok    %s\n' "$1"; }
+bad() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+check() { if eval "$1" >/dev/null 2>&1; then ok "$2"; else bad "$2"; fi; }
+step() { printf '\n%s\n' "$1"; }
+pause() { perl -e "select(undef,undef,undef,$1)"; }
+app() {   # the app's commands, pointed at the fake home
+  HIPPOCAMPUS_DATA_NAME=hippocampus-movetest HIPPOCAMPUS_CLAUDE_DIR="$H/.claude" \
+    CLAUDE_CONFIG_DIR="$H/.claude" XDG_CONFIG_HOME="$H/.config" "$A" "$@"
+}
+services() {   # "service state" lines for the Docker install's containers
+  docker ps -a --filter label=com.docker.compose.project=hippocampus-movetest \
+    --format '{{.Label "com.docker.compose.service"}} {{.State}}' | sort
+}
+api() {   # port path [query]: GET with the token for that server
+  if [ "$1" = 18800 ]; then tk=$(sed -n 's/^TOKEN=//p' "$H/.config/hippocampus/env"); else tk=$(app token); fi
+  printf 'Authorization: Bearer %s\n' "$tk" | curl -s -m 20 -G -H @- ${3:+--data-urlencode "q=$3"} "http://127.0.0.1:$1$2"
+}
+searches() {   # port: the top two results of three searches
+  for q in "feeding bread starter in cold months" "tide gauge calibration" "when is the kiln fired"; do
+    printf '%s -> ' "$q"
+    api "$1" /search "$q" | python3 -c 'import json, sys
+r = json.load(sys.stdin)
+print([(x["source"], (x.get("title") or x["text"])[:30]) for x in r[:2]])'
+  done
+}
+stack_up() {
+  # Something else on the port (a run that stopped part way) would answer
+  # instead of this app and make every check after this meaningless.
+  if lsof -nP -iTCP:18765 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "  port 18765 is already taken:"; lsof -nP -iTCP:18765 -sTCP:LISTEN | tail -n +2; return 1
+  fi
+  app run-stack --claude-dir "$H/.claude" >"$T/stack.log" 2>&1 &
+  for _ in $(seq 1 120); do lsof -nP -iTCP:18765 -sTCP:LISTEN >/dev/null 2>&1 && return 0; pause 0.5; done; return 1; }
+stack_down() { pkill -INT -f "MacOS/Hippocampus run-stack"
+  for _ in $(seq 1 40); do pgrep -f "MacOS/Hippocampus" >/dev/null || return 0; pause 0.5; done; }
+
+docker info >/dev/null 2>&1 || { echo "Start Docker Desktop first."; exit 2; }
+if ioreg -n Root -d1 -a 2>/dev/null | grep -A1 CGSSessionScreenIsLocked | grep -q true; then
+  echo "The screen is locked; the windows can't be tested. Unlock it and run again."; exit 2
+fi
+[ -x "$A" ] || { echo "Build the app first: ARCH=$ARCH macos/bundle"; exit 2; }
+osascript -e 'tell application id "io.github.bryanhong.hippocampus" to quit' >/dev/null 2>&1
+stack_down
+
+step "A throwaway Docker install"
+docker ps -aq --filter label=com.docker.compose.project=hippocampus-movetest | xargs docker rm -f >/dev/null 2>&1
+docker volume ls -q --filter label=com.docker.compose.project=hippocampus-movetest | xargs docker volume rm >/dev/null 2>&1
+rm -rf "$T" "$R"
+app delete-token
+mkdir -p "$H/.claude/projects/-tmp-movetest" "$H/.claude/memory" "$H/repos/beta-repo" "$R"
+ln -s "$MODELS" "$R/models"
+# The Docker install's code: main by default (what people have now), or
+# another branch, such as one with server changes still to release.
+git clone -q -b "${HIPPOCAMPUS_TEST_DOCKER_BRANCH:-main}" "$repo" "$T/hippocampus"
+sid=0badc0de-3333-4222-8333-444455556666
+{
+  printf '%s\n' '{"type":"user","uuid":"m-1","sessionId":"'$sid'","timestamp":"2026-12-09T09:00:00Z","cwd":"/tmp","message":{"role":"user","content":"Where do the sourdough starters live in winter?"}}'
+  printf '%s\n' '{"type":"assistant","uuid":"m-a1","message":{"role":"assistant","content":[{"type":"text","text":"On the shelf above the oven."}]}}'
+  printf '%s\n' '{"type":"user","uuid":"m-2","sessionId":"'$sid'","timestamp":"2026-12-09T09:01:00Z","cwd":"/tmp","message":{"role":"user","content":"And how often are they fed?"}}'
+  printf '%s\n' '{"type":"assistant","uuid":"m-a2","message":{"role":"assistant","content":[{"type":"text","text":"Every other day in winter."}]}}'
+} >"$H/.claude/projects/-tmp-movetest/$sid.jsonl"
+printf -- '---\nname: kiln\ndescription: test\n---\n\nThe pottery kiln is fired on the first Saturday.\n' >"$H/.claude/memory/kiln.md"
+printf '{}\n' >"$H/.claude/settings.json"
+(cd "$H/repos/beta-repo" && git init -q && printf '# Beta\n\nThe beta repo explains the tide gauge calibration.\n' >README.md \
+  && git add README.md && git -c user.name=t -c user.email=t@example.com commit -qm init)
+# ./install reads its answers from the terminal, so expect answers them.
+cat >"$T/answers.exp" <<EOF
+set timeout 1800
+spawn ./install
+expect {
+  -re {Folder: \$}                     { if {[info exists done]} { send "\r" } else { set done 1; send "$H/repos\r" }; exp_continue }
+  -re {Port for the server[^:]*: \$}   { send "18800\r"; exp_continue }
+  -re {\[a\]pp or \[d\]ocker}          { send "d\r"; exp_continue }
+  -re {CPU cores[^:]*: \$}             { send "4\r"; exp_continue }
+  -re {Index \[n\]one}                 { send "a\r"; exp_continue }
+  -re {\[Y/n\] \$}                     { send "y\r"; exp_continue }
+  -re {\[y/N\] \$}                     { send "n\r"; exp_continue }
+  eof
+}
+EOF
+# The fake HOME has no keychain, so the plugin's token step fails at the
+# end; the stack itself is up by then, which is all this needs.
+(cd "$T/hippocampus" && env HOME="$H" COMPOSE_PROJECT_NAME=hippocampus-movetest \
+  PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin" expect "$T/answers.exp" >"$T/install.log" 2>&1)
+check '[ "$(services | grep -c running)" -ge 3 ]' "its containers are running"
+tk=$(sed -n 's/^TOKEN=//p' "$H/.config/hippocampus/env")
+printf 'Authorization: Bearer %s\n' "$tk" | curl -s -H @- -H "Content-Type: application/json" -X POST \
+  -d "{\"path\": \"$H/repos/beta-repo\"}" http://127.0.0.1:18800/repos/add >/dev/null
+for _ in $(seq 1 120); do
+  api 18800 /status | python3 -c 'import json, sys
+s = json.load(sys.stdin)["stored"]
+sys.exit(0 if all(s.get(k, {}).get("items", 0) >= n for k, n in (("conversation", 2), ("doc", 1), ("memory", 1)))
+         and not sum(v["unembedded"] for v in s.values()) else 1)' 2>/dev/null && break
+  pause 2
+done
+check 'api 18800 /status | grep -q "\"unembedded\": *0"' "it has the conversation, repo doc and memory, embedded"
+searches 18800 >"$T/before.txt"
+check 'grep -q "sourdough" "$T/before.txt"' "its searches find them"
+
+step "A move that fails part way"
+out=$(HIPPOCAMPUS_TEST_FAIL_MOVE=after-copy app setup 2>&1)
+check 'echo "$out" | grep -q "Nothing was moved; the Docker install is running again"' "it says nothing was moved"
+check '[ "$(services | grep -E "^(server|collector) running" | wc -l | tr -d " ")" = 2 ]' "Docker's server and collector are running again"
+check '[ ! -e "$R/postgres" ] && [ ! -e "$R/setup.json" ] && [ ! -e "$R/move" ]' "the app is left empty"
+export CLAUDE_CONFIG_DIR="$H/.claude"
+check 'claude plugin marketplace list --json | grep -q "$T/hippocampus"' "Claude Code still points at the Docker install"
+unset CLAUDE_CONFIG_DIR
+
+# The move itself goes through the setup window, as a person would do it.
+HIPPOCAMPUS_MOVETEST_HOME="$H" swift "$here/test-ui.swift" --move 2>&1 | grep -E "^  (ok|FAIL)|^Moving" | tee "$T/window.log"
+fails=$((fails + $(grep -c "^  FAIL" "$T/window.log")))
+
+step "After the move"
+check '[ "$(services | grep -E "^(server|collector) exited" | wc -l | tr -d " ")" = 2 ]' "Docker's server and collector are stopped"
+stack_up && ok "the app starts" || bad "the app starts"
+pause 8
+searches 18765 >"$T/after.txt"
+check 'diff "$T/before.txt" "$T/after.txt"' "the same searches give the same results"
+check 'api 18765 /status | python3 -c "import json,sys; e=json.load(sys.stdin)[\"embeddings\"]; sys.exit(0 if e[\"waiting\"] == 0 and e[\"problem\"] is None and list(e[\"stored_builds\"]) == [\"embeddinggemma@85462619ee72\"] else 1)"' \
+  "nothing is re-embedded (all under the pinned build)"
+check 'api 18765 /repos | grep -q "\"beta-repo\".*\"indexed\""' "the indexed repo came over"
+check '! grep -E "transcripts: [1-9]|[1-9][0-9]* new or changed" "$R/logs/collector.log"' "the collector sends nothing again"
+check 'CLAUDE_CONFIG_DIR="$H/.claude" claude mcp list 2>&1 | grep -q "18765/mcp.*Connected"' "Claude Code's plugin talks to the app"
+check 'grep -q "APP=1" "$H/.config/hippocampus/config"' "the hooks know the app runs it now"
+stack_down
+
+# Removing it goes through Settings.
+HIPPOCAMPUS_MOVETEST_HOME="$H" swift "$here/test-ui.swift" --remove-docker 2>&1 | grep -E "^  (ok|FAIL)|^Removing" | tee "$T/window.log"
+fails=$((fails + $(grep -c "^  FAIL" "$T/window.log")))
+
+step "After removing it"
+check '[ -z "$(services)" ]' "its containers are gone"
+check '[ -z "$(docker volume ls -q --filter label=com.docker.compose.project=hippocampus-movetest)" ]' "its volumes are gone"
+check '[ "$(ls "$H/.config/hippocampus")" = config ]' "its settings files are gone (the app's config stays)"
+check '[ -f "$T/hippocampus/compose.yaml" ] && [ -z "$(find "$T/hippocampus" -maxdepth 1 -type l)" ]' "its folder stays, without the links to its settings"
+check '[ ! -e "$R/move" ]' "the database copy kept for the move is gone"
+stack_up && pause 3
+check 'api 18765 /search "sourdough starter" | grep -q sourdough' "the app still finds things"
+stack_down
+
+if [ "${1:-}" != --keep ]; then
+  app delete-token
+  rm -rf "$T" "$R"
+fi
+[ $fails = 0 ] && printf '\nAll checks passed.\n' || printf '\n%s check(s) failed.\n' "$fails"
+[ $fails = 0 ]

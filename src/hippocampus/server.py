@@ -331,16 +331,47 @@ def build_server(cfg: Config) -> FastMCP:
 
     # ------------------------------------------------------------ repos
 
+    async def repo_names() -> dict[str, tuple[str | None, bool]]:
+        """path -> (the name its sections are stored under, whether the
+        collector can reach it). A reachable repo's name comes from git
+        and is stored, so it follows a changed origin; an unreachable one
+        (its folder removed, or the repo moved) keeps its stored name."""
+        out = {}
+        for path, stored in (await db.repo_names()).items():
+            name = R.ref_name(path)
+            if name and name != stored:
+                await db.set_repo_name(path, name)
+            out[path] = (name or stored, name is not None)
+        # Repos indexed before names were kept, whose folder was already
+        # out of reach when they started to be: match each to its stored
+        # sections by folder name (owner/<folder> or <folder>), but only
+        # when exactly one unclaimed name fits, so nothing is guessed.
+        unnamed = [p for p, (n, _) in out.items() if n is None]
+        if unnamed:
+            claimed = {n for n, _ in out.values() if n}
+            candidates = [n for n in await db.doc_counts() if n not in claimed]
+            for path in unnamed:
+                base = os.path.basename(path.rstrip("/"))
+                fits = [n for n in candidates if n == base or n.endswith("/" + base)]
+                if len(fits) == 1:
+                    await db.set_repo_name(path, fits[0])
+                    out[path] = (fits[0], False)
+                    candidates.remove(fits[0])
+        return out
+
+    async def kept_names() -> list[str]:
+        """Names of every listed repo, reachable or not: their sections stay."""
+        return [n for n, _ in (await repo_names()).values() if n]
+
     async def repo_list() -> list[dict]:
         await ready()
         counts = await db.doc_counts()
         out = []
-        for path in await db.repos():
-            name = R.ref_name(path)
-            out.append({"path": path, "name": name,
-                        "sections": counts.get(name, 0) if name else 0,
-                        "status": "indexed" if name and counts.get(name) else
-                                  "waiting for the collector" if name else
+        for path, (name, reachable) in (await repo_names()).items():
+            n = counts.get(name, 0) if name else 0
+            out.append({"path": path, "name": name, "sections": n,
+                        "status": ("indexed" if n else "waiting for the collector") if reachable else
+                                  "kept, not updated: its folder isn't one hippocampus reads any more" if n else
                                   "missing: not under a repo folder, or not a git repo any more"})
         return out
 
@@ -350,7 +381,7 @@ def build_server(cfg: Config) -> FastMCP:
             path = R.resolve(what)
         except R.NotFound as e:
             return {"ok": False, "error": str(e)}
-        added = await db.add_repo(path)
+        added = await db.add_repo(path, R.ref_name(path))
         state["sync_requested"] = time.time()
         return {"ok": True, "path": path, "name": R.ref_name(path),
                 "result": "added; the collector indexes it within a minute" if added else "already indexed"}
@@ -367,9 +398,11 @@ def build_server(cfg: Config) -> FastMCP:
                 return {"ok": False, "error": str(e)}
         if path not in listed:
             return {"ok": False, "error": f"{path} isn't indexed"}
+        await repo_names()   # store names for repos added before they were kept
         await db.remove_repo(path)
-        keep = [n for n in (R.ref_name(p) for p in await db.repos()) if n]
-        deleted = await db.drop_docs_except(keep)
+        # Only this repo's sections go: every other listed repo keeps its
+        # own, by its stored name, even one whose folder isn't read now.
+        deleted = await db.drop_docs_except(await kept_names())
         return {"ok": True, "path": path, "result": f"removed; {deleted} stored parts deleted"}
 
     @mcp.custom_route("/repos", methods=["GET"])
@@ -394,8 +427,7 @@ def build_server(cfg: Config) -> FastMCP:
     async def repos_cleanup_http(_: Request) -> JSONResponse:
         """Deletes doc sections of every repo that isn't in the list."""
         await ready()
-        keep = [n for n in (R.ref_name(p) for p in await db.repos()) if n]
-        return JSONResponse({"deleted": await db.drop_docs_except(keep)})
+        return JSONResponse({"deleted": await db.drop_docs_except(await kept_names())})
 
     @mcp.custom_route("/repos/check", methods=["GET"])
     async def repos_check_http(request: Request) -> JSONResponse:

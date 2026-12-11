@@ -1,0 +1,11 @@
+# Versions the Intel (x86_64) build uses instead of uv.lock's, because
+# newer ones publish no Intel Mac wheel. macos/python/build passes this to
+# uv as --overrides for ARCH=x86_64 only.
+#
+# cryptography dropped Intel Mac wheels in 49.0.0 (June 2026); 48.0.1 is the
+# last with one (universal2). hippocampus doesn't use it directly: it comes
+# in through the MCP libraries' OAuth support, which the server doesn't use
+# (it checks its own bearer token), and the server listens on 127.0.0.1
+# only. Building a newer one from source would need Rust's Intel target and
+# an Intel OpenSSL.
+cryptography==48.0.1

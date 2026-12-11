@@ -1,6 +1,6 @@
 # hippocampus
 
-<img src="docs/mascot.svg" align="left" width="200" hspace="12" alt="The hippocampus mascot: a hippo in glasses and a scarf, holding a database">
+<img src="docs/mascot.svg" align="left" width="200" hspace="12" alt="The hippocampus mascot: a hippo in glasses and a scarf, leaning on a database marked with a network symbol">
 
 *Long-term memory plugin for Claude Code, kept on your own computer.*
 
@@ -13,14 +13,15 @@ conversation is summarized, so the plan isn't lost.
 
 Claude Code deletes conversations after 30 days by default. hippocampus
 keeps a compressed copy of every transcript indefinitely, so it never
-forgets, unless you tell it to ([`./forget`](#forgetting-a-conversation)).
+forgets, unless you tell it to ([forgetting](#forgetting-a-conversation)).
 
-Nothing leaves the computer. Each person runs their own copy; nothing is
-shared.
+Nothing you store leaves the computer. Each person runs their own copy;
+nothing is shared. It's a Mac app you download, or, on a Mac or Linux, a
+set of Docker containers.
 
 <br clear="left">
 
-![One computer, three tiers. Claude Code loads the hippocampus plugin (MCP tools including project plans, server instructions, a session-start hook that also shows the session its plan, a per-message plan reminder, a session-end nudge) and talks to the server over MCP. Docker runs the collector, the server on 127.0.0.1 and ollama (or the Ollama app); the server stores text, embeddings and plans in postgres and whole transcripts in the archive volume. The collector reads your files read-only: ~/.claude, memory folders outside it, and the repo folders you chose.](docs/overview.svg)
+![One computer, three tiers. Claude Code loads the hippocampus plugin (MCP tools including project plans, server instructions, hooks at session start, on each message and at session end) and talks to the server over MCP. The hippocampus app in the menu bar runs the collector, the server on 127.0.0.1 and its own embeddings (llama.cpp: the GPU on Apple silicon, the processor on Intel); the server stores text, embeddings and plans in postgres and whole transcripts in the archive, both in Application Support. The collector reads your files and watches them for changes: ~/.claude, memory folders outside it, and the repo folders you chose. The app goes online only to fetch the model once and check for updates.](docs/mac-app.svg)
 
 ## Contents
 
@@ -29,7 +30,7 @@ shared.
 * [Using it](#using-it)
 * [Choosing repos](#choosing-repos)
 * [Forgetting a conversation](#forgetting-a-conversation)
-* [Embeddings: Docker or the Ollama app](#embeddings-docker-or-the-ollama-app)
+* [Embeddings](#embeddings)
 * [Updating, going back, uninstalling](#updating-going-back-uninstalling)
 * [How it works](#how-it-works)
 * [Privacy and security](#privacy-and-security)
@@ -38,6 +39,46 @@ shared.
 * [Code](#code)
 
 ## Installing
+
+### The Mac app
+
+You need Claude Code, and a Mac with Apple silicon on macOS 15 or later,
+or an Intel Mac on macOS 13.3 or later.
+
+1. From the [latest release](https://github.com/bryanhong/hippocampus/releases/latest),
+   download `hippocampus-<version>-apple-silicon.zip` or
+   `hippocampus-<version>-intel.zip` for your Mac, unzip it, and move
+   `Hippocampus.app` to Applications.
+2. Open it. A setup window checks for Claude Code and Apple's Command Line
+   Tools (indexing repos uses their `git`; it offers to install them),
+   then asks:
+   * **Which folders your repos live in.** Claude can index repos in them
+     when you ask; you can add none. macOS asks once to let hippocampus
+     read a folder like Documents.
+   * **Whether Claude may use the everyday tools without asking** (as
+     below; default yes).
+   * **Whether to start hippocampus when you log in** (default yes).
+3. **Set Up** fetches the search model (about 600 MB, or Ollama's copy if
+   the Mac has one), starts everything, and sets up the Claude Code plugin.
+
+Start a new Claude Code session (or run `/reload-plugins` in an open one)
+and the tools are there. hippocampus lives in the menu bar: what's
+stored, how much is left to embed and how long that will take, Settings,
+and Quit. If a full menu bar hides its icon, open the app again for the
+same in a window. The first embedding pass over a long history keeps the
+processor busy for a while; searches answer more slowly until it's done.
+
+**Already running hippocampus with Docker?** The setup window moves it
+into the app: it stops the Docker server and collector, copies the
+database, the archived transcripts and the collector's record of what it
+sent (nothing is embedded or sent again), carries over your folders and
+choices, and points the plugin at the app. If anything fails, nothing
+moves and the Docker copy is started again. The Docker copy is kept,
+stopped, until you remove it: the setup window and Settings offer to.
+
+### With Docker
+
+![The same three tiers with Docker: the plugin talks to the server over MCP; Docker runs the collector, the server on 127.0.0.1 and ollama (or the Ollama app); the server stores text, embeddings and plans in postgres and whole transcripts in the archive volume; the collector reads ~/.claude, memory folders outside it and the repo folders you chose through read-only mounts.](docs/overview.svg)
 
 It runs on a Mac or Linux. You need Docker (Docker Desktop on a Mac,
 Docker Engine on Linux), running, and Claude Code. Then:
@@ -58,7 +99,7 @@ It asks for:
 * **Where embeddings come from**: Docker on the CPU, or, on a Mac with the
   Ollama app running, the app on the GPU. With Docker, **how many CPU
   cores** it may use (default half). See
-  [Embeddings](#embeddings-docker-or-the-ollama-app).
+  [Embeddings](#embeddings).
 * **Whether Claude may use the everyday tools without asking**: searching,
   reading past conversations, listing and indexing repos, and reading and
   updating plans (default yes). Yes adds permission rules for them to
@@ -90,6 +131,24 @@ repo docs; `./embedder` shows how far along that is and how long is left.
 `./install --check` reruns the checks.
 
 ## What it changes on your computer
+
+### The Mac app
+
+| What | Where |
+|------|-------|
+| The app | Where you put it, usually Applications |
+| The database, archived transcripts, the search model, logs, your folders and choices | `~/Library/Application Support/hippocampus` (the model is left out of Time Machine; it can be fetched again) |
+| The server's token | Your login keychain, service `hippocampus` |
+| `config`: the server's address, for the plugin's hooks | `~/.config/hippocampus` |
+| The plugin `hippocampus` and its marketplace entry (a copy in Application Support) | Claude Code, user scope; the token is kept in Claude Code's secure storage |
+| If you said yes, permission rules for the everyday tools | `permissions.allow` in `~/.claude/settings.json` |
+| If you said yes, a login item | System Settings > General > Login Items |
+| The update check setting | The app's preferences |
+
+It only reads `~/.claude` and your repo folders. Postgres listens on a
+socket in its own folder, not on the network; the server on 127.0.0.1.
+
+### With Docker
 
 Everything `./install` adds, and `./uninstall` removes:
 
@@ -140,7 +199,9 @@ we decide about retries in the alpha service".
 | `plan_close` | `name`, a closing `note` | Marks it finished; it stays searchable |
 | `plan_delete` | `name` | Deletes it and its history |
 
-From a terminal:
+From a terminal (with the Mac app, the token is
+`T=$(/Applications/Hippocampus.app/Contents/MacOS/Hippocampus token)`; the
+port is 18765):
 
 ```sh
 T=$(sed -n 's/^TOKEN=//p' .env)
@@ -199,7 +260,11 @@ with the ones you work in. Any time:
   "which repos are indexed?". When a session starts in a repo that isn't
   indexed, Claude may offer once; it doesn't index anything without
   asking.
-* **From a terminal**, in this folder:
+* **In the Mac app:** Settings, Folders with repos, says which folders
+  repos can be indexed from. Removing one asks whether to take its
+  indexed repos out of the index or keep them searchable (they stop
+  updating); either way your files aren't touched.
+* **With Docker, from a terminal**, in this folder:
 
   ```sh
   ./repos                      # indexed, and what could be
@@ -208,14 +273,22 @@ with the ones you work in. Any time:
   ./repos remove billing       # also deletes its stored sections
   ```
 
-A repo has to be inside a folder you gave at install; Docker can't reach
-anything else. To add a folder, rerun `./install` and answer no to "Keep
-these settings?".
+A repo has to be inside a folder you gave; nothing else is read. To add a
+folder: in the Mac app, Settings; with Docker, rerun `./install` and
+answer no to "Keep these settings?".
 
 ## Forgetting a conversation
 
 To take a conversation out of hippocampus (a test session, or one where
-something sensitive was pasted), in this folder:
+something sensitive was pasted):
+
+**In the Mac app:** Settings, Forget a Conversation. It lists your
+conversations, newest first, with the first thing you typed and where;
+search by what you typed, the folder or a session ID. Forget asks first,
+and can also move the transcript to the Trash (off by default: Claude Code
+can't resume it afterwards).
+
+**With Docker**, in this folder:
 
 ```sh
 ./forget                     # list what's been forgotten
@@ -234,11 +307,25 @@ the transcripts there too (Claude Code can't resume them afterwards).
 Claude can't do this: there's deliberately no tool for it. The session's
 ID stays in the list of forgotten sessions; nothing else of it is kept.
 
-## Embeddings: Docker or the Ollama app
+## Embeddings
 
-Embeddings are what make search by meaning work. Your stored data stays in
-the same place either way; only where the server sends embedding work
-changes.
+Embeddings are what make search by meaning work.
+
+The model is Google's EmbeddingGemma, which is provided under and subject
+to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms), including
+its [Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy).
+It's downloaded from Ollama's registry (by Docker, the Ollama app, or the
+Mac app, which keeps a copy of the terms next to it); hippocampus doesn't
+distribute it.
+
+**The Mac app** embeds itself, with llama.cpp: on the GPU on Apple
+silicon, on the processor on Intel Macs. Nothing to choose. It runs the
+same pinned model build as Ollama, so its embeddings match Ollama's and a
+Docker install moved into it keeps the ones it has.
+
+**With Docker**, they come from Docker or the Ollama app. Your stored data
+stays in the same place either way; only where the server sends embedding
+work changes.
 
 * **Docker** (the default): nothing else to install, but Docker on a Mac
   can't use the GPU. Measured on an M4: about one 150-word passage a
@@ -275,6 +362,29 @@ more; installs that already have it keep working, and a new install stops
 and says so until the pin is updated.
 
 ## Updating, going back, uninstalling
+
+### The Mac app
+
+**Updating:** the app checks GitHub for a newer release once a day (turn
+it off in Settings); the menu then offers it. Quit hippocampus, replace
+the app with the new one, and open it. Your data and settings stay in
+Application Support.
+
+**Uninstalling:**
+
+1. Quit hippocampus from its menu, and turn off Start at Login in
+   Settings first if it's on.
+2. Delete the app, and `~/Library/Application Support/hippocampus` (your
+   stored data; back it up first if you might want it).
+3. In Terminal: `claude plugin uninstall hippocampus@hippocampus`,
+   `claude plugin marketplace remove hippocampus`, and
+   `rm ~/.config/hippocampus/config`.
+4. The token: in Keychain Access, delete the `hippocampus` item, or
+   `security delete-generic-password -s hippocampus -a hippocampus`.
+5. The permission rules, if you allowed them: the entries starting
+   `mcp__plugin_hippocampus_hippocampus__` in `~/.claude/settings.json`.
+
+### With Docker
 
 **Updating:** `git pull`, then `./install`. It keeps your settings (say
 yes to "Keep these settings?"), rebuilds, and updates the plugin. If the
@@ -313,7 +423,9 @@ folder.
 ## How it works
 
 **The collector** runs every 5 minutes, and within seconds when a Claude
-Code session ends (the plugin's session-end hook asks it to). Each run:
+Code session ends (the plugin's session-end hook asks it to); in the Mac
+app also within seconds of a transcript or memory file changing. Each
+run:
 
 * reads the transcripts in `~/.claude/projects` that changed, and sends
   each exchange: your message plus the text of Claude's replies, without
@@ -336,6 +448,8 @@ job embeds what's waiting with `embeddinggemma` through Ollama:
 conversations first, then memory, then repo docs, newest first. Sending
 the same thing again is cheap: unchanged text is skipped without
 re-embedding. If Ollama is down, text is stored anyway and embedded later.
+In the Mac app the embeddings come from the app itself, which answers the
+same requests Ollama does.
 
 **Search** runs a vector search (by meaning) and a word search (each word
 weighted by how rare it is) and merges the two rankings, so a result that
@@ -345,10 +459,16 @@ ranks well on either comes back. One result per item, at most 25.
 ## Privacy and security
 
 * The server listens only on `127.0.0.1`: nothing else on the network can
-  reach it.
+  reach it. In the Mac app, Postgres has no network port at all, only a
+  socket in its own folder.
+* The Mac app goes online for two things: fetching the search model once
+  (from Ollama's registry, checked against the pinned build) and, once a
+  day, asking GitHub for the latest release (Settings turns that off).
+  Nothing you've stored is sent anywhere.
 * Every request except `/health`, `/sync` and `/repos/check` (whether
   one given repo is indexed, for the session-start hook) needs the token, which
-  `./install` generates and hands to the plugin. You never type or see it.
+  `./install` or the Mac app generates and hands to the plugin. You never
+  type or see it. The Mac app keeps it in your login keychain.
   The session-start and prompt hooks send it too, to fetch the session's
   plan.
 * Requests from web pages are refused (any `Origin` header, or a `Host`
@@ -356,11 +476,12 @@ ranks well on either comes back. One result per item, at most 25.
   your history through `localhost`, even with DNS rebinding.
 * Redaction is a filter, not a guarantee. Treat the database and the
   archive as being as sensitive as the transcripts themselves; the archive
-  keeps tool output. Both live in Docker volumes on your disk, so keep disk
-  encryption (FileVault, LUKS) on.
+  keeps tool output. Both live on your disk (Docker volumes, or the Mac
+  app's Application Support folder), so keep disk encryption (FileVault,
+  LUKS) on.
 * A program already running as you can read `~/.claude` directly; nothing
   here changes that.
-* To remove a conversation, use [`./forget`](#forgetting-a-conversation).
+* To remove a conversation, [forget it](#forgetting-a-conversation).
   Deleting the transcript from `~/.claude` isn't enough: hippocampus keeps
   its own copy.
 
@@ -373,7 +494,18 @@ installed plugin.
 
 ## When something's wrong
 
-Run `./install --check` first.
+**The Mac app:** its menu says what it's doing, and Open Logs shows the
+server's, collector's and Postgres's logs.
+
+| Symptom | Cause |
+|---------|-------|
+| The icon isn't in the menu bar | A full menu bar hides it. Open the app again for the same in a window; System Settings > Menu Bar may list it |
+| A session says "hippocampus isn't answering" | The app isn't running: open it (Start at Login in Settings keeps it running) |
+| The setup window says Docker isn't running | It found a Docker install to move in. Open Docker Desktop, then Check Again |
+| The computer is busy, searches are slow | The first embedding pass; the menu shows how long is left |
+| Claude Code doesn't show hippocampus's tools | Start a new session or run `/reload-plugins`; if that doesn't help, Settings, Set Up Claude Code Again |
+
+**With Docker:** run `./install --check` first.
 
 | Symptom | Cause |
 |---------|-------|
@@ -409,6 +541,11 @@ logs server` (requests, refusals, embedding errors).
 | `src/hippocampus/text.py` | Redaction and splitting long text |
 | `src/hippocampus/auth.py` | Token, `Host` and `Origin` checks |
 | `plugin/` | The Claude Code plugin: MCP server, hooks, skills |
+| `macos/app/` | The Mac app (Swift): menu bar, setup, Settings, running everything, embeddings (llama.cpp), the model download, moving a Docker install |
+| `macos/postgres/build`, `macos/python/build`, `macos/bundle` | Build the bundled Postgres + pgvector and Python, then the app, signed (`--notarize` to notarize); `ARCH=x86_64` for the Intel build |
+| `macos/release` | Both builds, notarized and zipped for a release |
+| `macos/test-ui.swift`, `macos/test-move` | Drive the built app's windows through accessibility, and move a throwaway Docker install into it |
+| `macos/icons/` | The app and menu-bar icons |
 | `.claude-plugin/marketplace.json` | Makes this folder installable as a plugin source |
 
 Dependencies are locked in `uv.lock`; `requirements.txt` is its export

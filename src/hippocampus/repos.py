@@ -69,7 +69,8 @@ def resolve(what: str) -> str:
         if c is None:
             raise NotFound(
                 f"{what} is outside the folders hippocampus can read ({', '.join(roots().values()) or 'none'}). "
-                "Rerun ./install in the hippocampus folder and add its parent folder.")
+                "Add its parent folder: in the hippocampus Mac app, Settings > Folders; "
+                "with Docker, rerun ./install in the hippocampus folder.")
         top = MOUNT / c.relative_to(MOUNT).parts[0]
         d = c
         while True:   # walk up to the repo, not past the root
