@@ -31,6 +31,12 @@ struct FirstRunView: View {
     @State private var log: [String] = []
     @State private var error: String?
     @State private var finished = false
+    /// The Docker install this Mac already has, to move in; and whether
+    /// Docker is running so it can be read.
+    @State private var docker: DockerInstall?
+    @State private var dockerRunning = false
+    @State private var moved = false
+    @State private var removed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -65,8 +71,11 @@ struct FirstRunView: View {
                     if !c.commandLineTools {
                         Button("Install Command Line Tools…") { model.setup.installCommandLineTools() }
                     }
-                    if let d = c.dockerInstall {
-                        check(false, "hippocampus is already installed here with Docker (\(shortPath(d))). Moving it into the app comes in a later version; keep using that one until then.")
+                    if docker != nil {
+                        check(dockerRunning, dockerRunning
+                              ? "Docker is running, so your Docker install can be moved in"
+                              : "Your Docker install can't be read while Docker is closed. Open Docker Desktop, then Check Again.")
+                            .accessibilityIdentifier("firstrun.dockerCheck")
                     }
                     Button("Check Again") { refreshChecks() }.accessibilityIdentifier("firstrun.checkAgain")
                 } else {
@@ -75,6 +84,16 @@ struct FirstRunView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(4)
+        }
+
+        if let d = docker {
+            GroupBox("Your Docker install") {
+                Text("hippocampus is already set up here with Docker (\(shortPath(d.dir))). Set Up moves it into the app: its database, archived transcripts, folders and choices are copied over, so nothing is collected or embedded again. Docker's copy is stopped and kept until you remove it.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                    .accessibilityIdentifier("firstrun.dockerInfo")
+            }
         }
 
         GroupBox("Folders with repos") {
@@ -99,7 +118,7 @@ struct FirstRunView: View {
 
         HStack {
             Spacer()
-            Button("Set Up") { setUp() }
+            Button(docker == nil ? "Set Up" : "Move and Set Up") { setUp() }
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("firstrun.setUp")
                 .disabled(!ready)
@@ -108,7 +127,7 @@ struct FirstRunView: View {
 
     private var ready: Bool {
         guard let c = checks else { return false }
-        return c.claude != nil && c.dockerInstall == nil
+        return c.claude != nil && (docker == nil || dockerRunning)
     }
 
     // MARK: setting up
@@ -150,9 +169,17 @@ struct FirstRunView: View {
                 Label(line, systemImage: "checkmark").foregroundStyle(.secondary)
             }
         }
-        Text("All set. Start a new Claude Code session (or run /reload-plugins in one that's open) and Claude can search your past work. Conversations are collected every few minutes; hippocampus is in the menu bar.")
+        Text("All set. Start a new Claude Code session (or run /reload-plugins in one that's open) and Claude can search your past work. New conversations are collected as they're written; hippocampus is in the menu bar.")
             .fixedSize(horizontal: false, vertical: true)
+        if moved && !removed {
+            Text("Your Docker install is stopped and still on disk. Once you're happy with the app, remove it to free the space (Settings can do it later too).")
+                .fixedSize(horizontal: false, vertical: true)
+        }
         HStack {
+            if moved && !removed {
+                Button("Remove the Docker Install…") { removeDocker() }
+                    .accessibilityIdentifier("firstrun.removeDocker")
+            }
             Spacer()
             Button("Done") { FirstRunWindow.close() }.keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("firstrun.done")
@@ -165,7 +192,16 @@ struct FirstRunView: View {
         checks = nil
         let setup = model.setup
         Task {
-            checks = await Task.detached { setup.checks() }.value
+            let c = await Task.detached { setup.checks() }.value
+            let d = setup.dockerInstall(c)
+            dockerRunning = await Task.detached { d?.dockerRunning() ?? false }.value
+            if let d, docker == nil {
+                // Its folders and choices, to start from.
+                folders = d.folders
+                allowTools = d.allowTools
+            }
+            docker = d
+            checks = c
         }
     }
 
@@ -176,13 +212,30 @@ struct FirstRunView: View {
         error = nil
         Task {
             do {
-                try await model.completeSetup(folders: folders, allowTools: allowTools, claude: claude,
-                                              startAtLogin: startAtLogin) { line in
-                    Task { @MainActor in log.append(line) }
+                let note: (String) -> Void = { line in Task { @MainActor in log.append(line) } }
+                if let docker {
+                    try await model.completeMove(from: docker, folders: folders, allowTools: allowTools, claude: claude,
+                                                 startAtLogin: startAtLogin, log: note)
+                    moved = true
+                } else {
+                    try await model.completeSetup(folders: folders, allowTools: allowTools, claude: claude,
+                                                  startAtLogin: startAtLogin, log: note)
                 }
                 finished = true
             } catch {
                 self.error = "\(error)"
+            }
+        }
+    }
+
+    private func removeDocker() {
+        guard confirmRemoveDocker() else { return }
+        Task {
+            do {
+                try await model.removeDocker { line in Task { @MainActor in log.append(line) } }
+                removed = true
+            } catch {
+                log.append("Couldn't remove it: \(error)")
             }
         }
     }
@@ -246,4 +299,15 @@ struct FolderList: View {
             if !folders.contains(path) { folders.append(path) }
         }
     }
+}
+
+/// Asks before removing a moved Docker install; says exactly what goes.
+@MainActor
+func confirmRemoveDocker() -> Bool {
+    let alert = NSAlert()
+    alert.messageText = "Remove the Docker install?"
+    alert.informativeText = "This removes its Docker containers, its data volumes (its own copy of your hippocampus data; the app has its copy) and its image, and its settings in ~/.config/hippocampus. The folder it ran from stays, and so does everything in the app."
+    alert.addButton(withTitle: "Remove")
+    alert.addButton(withTitle: "Cancel")
+    return alert.runModal() == .alertFirstButtonReturn
 }

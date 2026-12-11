@@ -32,6 +32,7 @@ struct SettingsView: View {
     @State private var working = false
     @State private var message: String?
     @State private var failed = false
+    @State private var hasDocker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -76,6 +77,19 @@ struct SettingsView: View {
                 .padding(4)
             }
 
+            if hasDocker {
+                GroupBox("Docker install") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("The Docker install this app was moved from is stopped and still on disk.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Button("Remove the Docker Install…") { removeDocker() }
+                            .accessibilityIdentifier("settings.removeDocker")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+            }
+
             HStack {
                 Text("Data: \(shortPath(model.root.path(percentEncoded: false)))")
                     .font(.callout).foregroundStyle(.secondary)
@@ -98,6 +112,8 @@ struct SettingsView: View {
             folders = c.folders
             allowTools = c.allowTools
             loaded = true
+            let setup = model.setup
+            Task { hasDocker = await Task.detached { setup.movedInstall() != nil }.value }
         }
         // Loading the saved values in onAppear also fires these; only a
         // value that differs from what's saved is a change.
@@ -156,6 +172,21 @@ struct SettingsView: View {
             say(nil, (["Folders saved."] + notes).joined(separator: " "))
         } catch {
             say(error, nil)
+        }
+    }
+
+    private func removeDocker() {
+        guard confirmRemoveDocker() else { return }
+        working = true
+        Task {
+            do {
+                var lines: [String] = []
+                try await model.removeDocker { lines.append($0) }
+                hasDocker = false
+                say(nil, lines.joined(separator: "\n"))
+            } catch {
+                say(error, nil)
+            }
         }
     }
 

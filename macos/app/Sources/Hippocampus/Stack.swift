@@ -51,6 +51,7 @@ final class Stack {
         for d in ["archive", "repos", "memory", "logs"] {
             try fm.createDirectory(at: root.appending(path: d), withIntermediateDirectories: true)
         }
+        try linkOutsideMemory()
         let roots = root.appending(path: "roots.json")
         if !fm.fileExists(atPath: roots.path(percentEncoded: false)) {
             try Data("{}".utf8).write(to: roots)
@@ -98,6 +99,36 @@ final class Stack {
         try launch("collector", ["-I", "-B", launcher, "hippocampus.collector"], collector)
     }
 
+    /// Claude's memory in a folder outside ~/.claude (autoMemoryDirectory)
+    /// is linked as <root>/memory/<name>, where the collector reads extra
+    /// memory folders. Named as ./install names it (lib/common.sh
+    /// outside_memory), so a moved Docker install keeps the same names.
+    /// ~/.claude/memory itself, even as a link, the collector already reads.
+    func linkOutsideMemory() throws {
+        let fm = FileManager.default
+        let dir = root.appending(path: "memory", directoryHint: .isDirectory)
+        try? fm.removeItem(at: dir)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let claude = settings.claudeDir
+        func real(_ u: URL) -> String { u.resolvingSymlinksInPath().path(percentEncoded: false).trimmingSuffix("/") }
+        var covered = Set<String>()
+        covered.insert(real(claude.appending(path: "memory")))
+        for p in (try? fm.contentsOfDirectory(at: claude.appending(path: "projects"), includingPropertiesForKeys: nil)) ?? [] {
+            covered.insert(real(p.appending(path: "memory")))
+        }
+        guard let data = try? Data(contentsOf: claude.appending(path: "settings.json")),
+              let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var v = s["autoMemoryDirectory"] as? String, !v.isEmpty else { return }
+        if v.hasPrefix("~/") { v = fm.homeDirectoryForCurrentUser.path(percentEncoded: false).trimmingSuffix("/") + v.dropFirst(1) }
+        let target = URL(fileURLWithPath: (v as NSString).expandingTildeInPath)
+        var isDir: ObjCBool = false
+        let path = real(target)
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue, !covered.contains(path) else { return }
+        let base = target.lastPathComponent.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "-", options: .regularExpression)
+        try fm.createSymbolicLink(atPath: dir.appending(path: base.isEmpty ? "memory" : base).path(percentEncoded: false),
+                                  withDestinationPath: path)
+    }
+
     /// Runs a Python module, logs to <root>/logs/<name>.log, and starts it
     /// again (after 5 seconds) if it exits while the stack is running.
     private func launch(_ name: String, _ args: [String], _ env: [String: String]) throws {
@@ -139,5 +170,11 @@ final class Stack {
             p.waitUntilExit()
         }
         if let postgres { pg.stop(postgres) }
+    }
+}
+
+extension String {
+    func trimmingSuffix(_ suffix: String) -> String {
+        count > suffix.count && hasSuffix(suffix) ? String(dropLast(suffix.count)) : self
     }
 }

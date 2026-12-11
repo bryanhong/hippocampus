@@ -26,8 +26,14 @@ let app = repo.appending(path: "macos/build/Hippocampus.app")
 let bundleID = "io.github.bryanhong.hippocampus"
 let tmp = URL(fileURLWithPath: "/tmp/hippocampus-uitest")
 let support = fm.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
-let root = support.appending(path: "hippocampus-uitest")
 let keep = CommandLine.arguments.contains("--keep")
+/// --move and --remove-docker: macos/test-move uses these to drive moving
+/// a Docker install through the windows, against its throwaway install
+/// (HIPPOCAMPUS_MOVETEST_HOME, the fake home), instead of the main test.
+let moveMode: String? = CommandLine.arguments.contains("--move") ? "move"
+    : CommandLine.arguments.contains("--remove-docker") ? "remove-docker" : nil
+let moveHome = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HIPPOCAMPUS_MOVETEST_HOME"] ?? "/tmp/hippo-movetest/home")
+let root = support.appending(path: moveMode == nil ? "hippocampus-uitest" : "hippocampus-movetest")
 
 var failures = 0
 func check(_ ok: Bool, _ what: String) {
@@ -91,23 +97,12 @@ if !running().isEmpty {
     _ = wait(20) { running().isEmpty }
 }
 
-try? fm.removeItem(at: tmp)
-try? fm.removeItem(at: root)
 let claudeDir = tmp.appending(path: "claude"), claudeConfig = tmp.appending(path: "claude-config")
 let xdg = tmp.appending(path: "xdg"), repos = tmp.appending(path: "repos")
 let alpha = repos.appending(path: "alpha-repo")
-for d in [claudeDir.appending(path: "projects"), claudeConfig, xdg, alpha, root] {
-    try fm.createDirectory(at: d, withIntermediateDirectories: true)
-}
-try "# Alpha\n\nThe alpha repo describes how the night ferry loads bicycles.\n".write(
-    to: alpha.appending(path: "README.md"), atomically: true, encoding: .utf8)
-sh(["git", "-C", alpha.path, "init", "-q"])
-sh(["git", "-C", alpha.path, "add", "README.md"])
-sh(["git", "-C", alpha.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "Add README"])
 // A conversation for the collector to pick up, and for Forget to forget.
 let sid = "0badc0de-1111-4222-8333-444455556666"
 let convo = claudeDir.appending(path: "projects/-tmp-hippocampus-uitest")
-try fm.createDirectory(at: convo, withIntermediateDirectories: true)
 let lines: [[String: Any]] = [
     ["type": "user", "uuid": "u-1", "sessionId": sid, "timestamp": "2026-12-10T10:00:00Z", "cwd": repos.path,
      "message": ["role": "user", "content": "How do I tune the harpsichord before the recital?"]],
@@ -117,18 +112,41 @@ let lines: [[String: Any]] = [
     ["type": "assistant", "uuid": "a-2", "message": ["role": "assistant", "content": [["type": "text", "text": "Octaves down from the tuned middle."]]]],
 ]
 let transcript = convo.appending(path: "\(sid).jsonl")
-try lines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
-    .joined(separator: "\n").appending("\n").write(to: transcript, atomically: true, encoding: .utf8)
+// Claude's memory kept outside ~/.claude (autoMemoryDirectory).
+let outsideMemory = tmp.appending(path: "notes memory")
 
-let models = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HIPPOCAMPUS_TEST_MODELS"]
-                 ?? support.appending(path: "hippocampus-test/models").path)
-if fm.fileExists(atPath: models.path) {
-    try fm.createSymbolicLink(at: root.appending(path: "models"), withDestinationURL: models)
-} else {
-    print("No model to link (\(models.path)); first run will download it.")
+if moveMode == nil {
+    try? fm.removeItem(at: tmp)
+    try? fm.removeItem(at: root)
+    for d in [claudeDir.appending(path: "projects"), claudeConfig, xdg, alpha, root, convo, outsideMemory] {
+        try fm.createDirectory(at: d, withIntermediateDirectories: true)
+    }
+    try "# Alpha\n\nThe alpha repo describes how the night ferry loads bicycles.\n".write(
+        to: alpha.appending(path: "README.md"), atomically: true, encoding: .utf8)
+    sh(["git", "-C", alpha.path, "init", "-q"])
+    sh(["git", "-C", alpha.path, "add", "README.md"])
+    sh(["git", "-C", alpha.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "Add README"])
+    try lines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+        .joined(separator: "\n").appending("\n").write(to: transcript, atomically: true, encoding: .utf8)
+    try "---\nname: lantern\ndescription: test\n---\n\nThe lighthouse lantern is cleaned on Sundays.\n".write(
+        to: outsideMemory.appending(path: "lantern.md"), atomically: true, encoding: .utf8)
+    try JSONSerialization.data(withJSONObject: ["autoMemoryDirectory": outsideMemory.path])
+        .write(to: claudeDir.appending(path: "settings.json"))
+    let models = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HIPPOCAMPUS_TEST_MODELS"]
+                     ?? support.appending(path: "hippocampus-test/models").path)
+    if fm.fileExists(atPath: models.path) {
+        try fm.createSymbolicLink(at: root.appending(path: "models"), withDestinationURL: models)
+    } else {
+        print("No model to link (\(models.path)); first run will download it.")
+    }
 }
 
-let env: [String: String] = [
+let env: [String: String] = moveMode != nil ? [
+    "HIPPOCAMPUS_DATA_NAME": "hippocampus-movetest",
+    "HIPPOCAMPUS_CLAUDE_DIR": moveHome.appending(path: ".claude").path,
+    "CLAUDE_CONFIG_DIR": moveHome.appending(path: ".claude").path,
+    "XDG_CONFIG_HOME": moveHome.appending(path: ".config").path,
+] : [
     "HIPPOCAMPUS_DATA_NAME": "hippocampus-uitest",
     "HIPPOCAMPUS_CLAUDE_DIR": claudeDir.path,
     "CLAUDE_CONFIG_DIR": claudeConfig.path,
@@ -228,6 +246,56 @@ func rules() -> Int {
 }
 func setupChoices() -> [String: Any] { json(root.appending(path: "setup.json")) }
 
+// MARK: moving a Docker install, through the windows
+
+func dockerServices() -> String {
+    sh(["docker", "ps", "-a", "--filter", "label=com.docker.compose.project=hippocampus-movetest",
+        "--format", "{{.Label \"com.docker.compose.service\"}} {{.State}}"]).1
+}
+
+if moveMode == "move" {
+    step("Moving the Docker install (setup window)")
+    guard let p = launch() else { print("  FAIL  the app didn't start"); exit(1) }
+    pid = p
+    check(wait(20) { window("Set Up hippocampus") != nil }, "the setup window opens")
+    check(wait(60) { find("firstrun.dockerInfo") != nil }, "it explains the move")
+    check(wait(30) { enabled("firstrun.setUp") }, "Docker is running, so it can go ahead")
+    check(label("firstrun.setUp") == "Move and Set Up", "the button says Move and Set Up")
+    check(find("folder.remove.repos") != nil, "the Docker install's folder is filled in")
+    check(isOn("firstrun.allowTools"), "and its choice to allow the everyday tools")
+    if isOn("firstrun.startAtLogin"), let t = find("firstrun.startAtLogin") { press(t) }
+    check(wait(3) { !isOn("firstrun.startAtLogin") }, "Start at Login switched off (keeps the real Login Items as they are)")
+    if let b = find("firstrun.setUp") { press(b) }
+    let finished = wait(300) { find("firstrun.done") != nil || find("firstrun.error") != nil }
+    check(finished && find("firstrun.done") != nil, "the move finishes" + (label("firstrun.error").map { ": \($0)" } ?? ""))
+    let shown = window("Set Up hippocampus").map(texts) ?? []
+    check(shown.contains { $0.contains("the counts match") }, "it says the copy's counts match")
+    check(shown.contains { $0.contains("Search works here now") }, "it says search works")
+    check(find("firstrun.removeDocker") != nil, "it offers to remove the Docker install")
+    check(dockerServices().contains("server exited"), "Docker's server is stopped")
+    if let d = find("firstrun.done") { press(d) }
+    _ = menu(press: "Quit hippocampus")
+    check(wait(20) { running().isEmpty } && wait(10) { leftovers() == 0 }, "quits cleanly")
+} else if moveMode == "remove-docker" {
+    step("Removing the Docker install (Settings)")
+    guard let p = launch() else { print("  FAIL  the app didn't start"); exit(1) }
+    pid = p
+    check(wait(30) { menu().contains("hippocampus is running") }, "the moved app starts on its own")
+    _ = menu(press: "Settings…")
+    check(wait(5) { find("settings.removeDocker") != nil }, "Settings offers to remove the Docker install")
+    if let b = find("settings.removeDocker") { press(b) }
+    check(wait(5) { button("Remove") != nil }, "it asks first")
+    if let b = button("Remove") { press(b) }
+    check(wait(60) { label("settings.message")?.contains("Removed its") ?? false }, "it says what it removed")
+    check(dockerServices().isEmpty, "the Docker install's containers are gone")
+    check(!wait(2) { find("settings.removeDocker") == nil ? false : true }, "Settings no longer offers it")
+    _ = menu(press: "Quit hippocampus")
+    check(wait(20) { running().isEmpty } && wait(10) { leftovers() == 0 }, "quits cleanly")
+}
+if moveMode != nil {
+    exit(failures == 0 ? 0 : 1)
+}
+
 // MARK: the test
 
 step("First run")
@@ -254,6 +322,9 @@ check(conf.contains("APP=1") && conf.contains("URL=http://127.0.0.1:18765"), "th
 check(!fm.fileExists(atPath: root.appending(path: "token").path), "no token file: the token is in the keychain")
 let (_, tokenOut) = sh([app.appending(path: "Contents/MacOS/Hippocampus").path, "token"], env: env)
 check(tokenOut.trimmingCharacters(in: .whitespacesAndNewlines).count == 64, "the token reads back from the keychain")
+let link = root.appending(path: "memory/notes-memory")
+check((try? fm.destinationOfSymbolicLink(atPath: link.path)) == outsideMemory.path,
+      "memory outside ~/.claude is linked for the collector (as notes-memory)")
 if let d = find("firstrun.done") { press(d) }
 check(wait(5) { window("Set Up hippocampus") == nil }, "Done closes the setup window")
 
@@ -295,6 +366,7 @@ check(wait(5) { rules() == 9 }, "turning them on adds them back")
 func stored(_ source: String) -> Int {
     ((api("GET", "/status")["stored"] as? [String: Any])?[source] as? [String: Any])?["items"] as? Int ?? 0
 }
+check(wait(60) { stored("memory") >= 1 }, "that memory is collected")
 step("Forget a conversation")
 check(wait(60) { stored("conversation") >= 2 }, "the test conversation was collected (2 exchanges)")
 if let f = find("settings.forget") { press(f) }

@@ -12,6 +12,14 @@ struct Setup {
         var folders: [String] = []
         var allowTools = true
         var done = false
+        /// A Docker install moved into the app, kept until it's removed.
+        var movedFrom: MovedFrom?
+    }
+
+    struct MovedFrom: Codable {
+        var dir: String
+        var project: String
+        var conf: String
     }
 
     struct Checks {
@@ -37,6 +45,25 @@ struct Setup {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         try e.encode(c).write(to: file, options: .atomic)
+    }
+
+    /// Where a Docker install keeps its settings (what ./install writes).
+    var dockerConf: URL {
+        let xdg = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config")
+        return xdg.appending(path: "hippocampus", directoryHint: .isDirectory)
+    }
+
+    /// The Docker install found by checks(), with its folders and choices.
+    func dockerInstall(_ c: Checks) -> DockerInstall? {
+        c.dockerInstall.flatMap { DockerInstall.find(conf: dockerConf, dir: $0) }
+    }
+
+    /// The Docker install that was moved into the app, while it's still there.
+    func movedInstall() -> DockerInstall? {
+        guard let m = load().movedFrom else { return nil }
+        let d = DockerInstall(dir: m.dir, conf: URL(fileURLWithPath: m.conf), project: m.project, folders: [], allowTools: false)
+        return ((try? d.containers()).map { !$0.isEmpty } ?? true) ? d : nil
     }
 
     func checks() -> Checks {

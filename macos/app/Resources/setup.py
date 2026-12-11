@@ -124,10 +124,17 @@ def install(o: dict) -> dict:
         claude, market = o["claude"], Path(o["market"])
         shutil.rmtree(market, ignore_errors=True)
         shutil.copytree(o["source"], market)
-        if "hippocampus" in run(claude, "plugin", "marketplace", "list"):
+        # A "hippocampus" marketplace from elsewhere (a Docker install's repo
+        # folder) is switched to the app's copy; the plugin follows it.
+        markets = {m.get("name"): m for m in json.loads(run(claude, "plugin", "marketplace", "list", "--json") or "[]")}
+        ours = markets.get("hippocampus")
+        if ours and os.path.realpath(ours.get("path") or "") == os.path.realpath(market):
             run(claude, "plugin", "marketplace", "update", "hippocampus")
             steps.append("refreshed the hippocampus plugin marketplace")
         else:
+            if ours:
+                run(claude, "plugin", "marketplace", "remove", "hippocampus")
+                steps.append(f"removed the hippocampus plugin marketplace that pointed at {ours.get('path') or ours.get('source')}")
             run(claude, "plugin", "marketplace", "add", str(market))
             steps.append(f"added the hippocampus plugin marketplace ({market})")
         if "hippocampus" in run(claude, "plugin", "list"):

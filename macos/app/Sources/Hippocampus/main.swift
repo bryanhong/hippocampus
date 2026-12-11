@@ -15,10 +15,11 @@ import Foundation
 //                                      serve Ollama's /api/embed on
 //                                      127.0.0.1 (default port 11435) from
 //                                      that model, until stopped
-//   Hippocampus setup [--folder DIR]... [--no-allow]
+//   Hippocampus setup [--folder DIR]... [--no-allow] [--remove-docker]
 //                                      first run without the window: checks,
-//                                      folders, start everything, set up
-//                                      Claude Code, stop
+//                                      folders (or a Docker install moved
+//                                      in, with its own), start everything,
+//                                      set up Claude Code, stop
 //   Hippocampus run-stack [--claude-dir DIR] [--port N] [--interval S]
 //                                      everything: Postgres, embeddings,
 //                                      the Python server and collector,
@@ -70,6 +71,18 @@ case "setup":
 case "token":
     // For tests and troubleshooting: the server's token, from the keychain.
     do { say(try Token.get(root: try supportRoot())) } catch { say("FAILED: \(error)"); exit(1) }
+case "remove-docker":
+    // What Settings' Remove the Docker Install… does, for tests.
+    let done = DispatchSemaphore(value: 0)
+    Task { @MainActor in
+        do {
+            try await AppModel().removeDocker { say("remove: \($0)") }
+        } catch {
+            say("FAILED: \(error)")
+        }
+        done.signal()
+    }
+    while done.wait(timeout: .now() + 0.1) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
 case "delete-token":
     // For tests: removes this data folder's token from the keychain.
     if let root = try? supportRoot() { Token.delete(root: root) }
@@ -230,13 +243,14 @@ func setupCommand() {
         let c = setup.checks()
         say("claude: \(c.claude ?? "not found") \(c.claudeVersion ?? "")")
         say("command line tools: \(c.commandLineTools ? "yes" : "no")")
-        if let d = c.dockerInstall {
-            say("FAILED: a Docker install is set up here (\(d)); moving it into the app isn't built yet")
-            exit(1)
-        }
         guard let claude = c.claude else {
             say("FAILED: Claude Code isn't installed")
             exit(1)
+        }
+        if let docker = setup.dockerInstall(c) {
+            say("docker install: \(docker.dir) (project \(docker.project)), moving it in")
+            moveCommand(docker, claude: claude, settings: settings)
+            return
         }
         var choices = setup.load()
         choices.folders = folders
@@ -269,5 +283,30 @@ func setupCommand() {
     } catch {
         say("FAILED: \(error)")
         exit(1)
+    }
+}
+
+/// setup's path when a Docker install is here: the same steps as the
+/// window's Move and Set Up, through AppModel, then stop.
+func moveCommand(_ docker: DockerInstall, claude: String, settings: Stack.Settings) {
+    let removeAfter = CommandLine.arguments.contains("--remove-docker")
+    let done = DispatchSemaphore(value: 0)
+    Task { @MainActor in
+        let model = AppModel()
+        do {
+            try await model.completeMove(from: docker, folders: docker.folders, allowTools: docker.allowTools,
+                                         claude: claude, startAtLogin: false) { say("move: \($0)") }
+            if removeAfter {
+                try await model.removeDocker { say("remove: \($0)") }
+            }
+            say("set up")
+        } catch {
+            say("FAILED: \(error)")
+        }
+        model.stopNow()
+        done.signal()
+    }
+    while done.wait(timeout: .now() + 0.1) == .timedOut {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     }
 }

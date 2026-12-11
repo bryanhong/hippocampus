@@ -147,6 +147,60 @@ final class AppModel: ObservableObject {
         needsSetup = false
     }
 
+    /// First run on a Mac with the Docker install: copy it into the app,
+    /// then set up as usual with its folders and choices. If anything
+    /// fails, the app's copy is cleared and Docker's server and collector
+    /// are started again, so nothing has moved.
+    func completeMove(from docker: DockerInstall, folders: [String], allowTools: Bool, claude: String,
+                      startAtLogin: Bool, log: @escaping (String) -> Void) async throws {
+        let pg = Postgres(home: Bundle.main.bundleURL.appending(path: "Contents/Postgres", directoryHint: .isDirectory),
+                          root: root)
+        let root = root
+        let fm = FileManager.default
+        // Only into an empty app: clearing a failed move must never touch
+        // data the app already had.
+        guard !fm.fileExists(atPath: root.appending(path: "postgres/PG_VERSION").path(percentEncoded: false)) else {
+            throw Setup.Failure(description: "the app already has a database, so the Docker install wasn't moved into it")
+        }
+        do {
+            _ = try await Task.detached { try docker.copy(into: root, pg: pg, log: log) }.value
+            if ProcessInfo.processInfo.environment["HIPPOCAMPUS_TEST_FAIL_MOVE"] == "after-copy" {
+                throw Setup.Failure(description: "failing on purpose for a test")
+            }
+            var c = setup.load()
+            c.movedFrom = Setup.MovedFrom(dir: docker.dir, project: docker.project, conf: docker.conf.path(percentEncoded: false))
+            try setup.save(c)
+            try await completeSetup(folders: folders, allowTools: allowTools, claude: claude,
+                                    startAtLogin: startAtLogin, log: log)
+            await refresh()
+            if let s = status {
+                log("Search works here now: \(s.conversations) conversations, \(s.docs) docs, \(s.memories) memories"
+                    + (s.waiting > 0 ? ", \(s.waiting) passages still to embed" : ""))
+            }
+        } catch {
+            stopNow()
+            phase = .failed("\(error)")
+            // All of these were made by this move (the app was empty).
+            for name in ["postgres", "archive", "collector.json", "setup.json", "move", "postgres.log"] {
+                try? fm.removeItem(at: root.appending(path: name))
+            }
+            docker.restartDocker()
+            throw Setup.Failure(description: "\(error). Nothing was moved; the Docker install is running again.")
+        }
+    }
+
+    /// Removes the Docker install that was moved in, then forgets it, along
+    /// with the database dump kept until now.
+    func removeDocker(log: @escaping (String) -> Void) async throws {
+        guard let d = setup.movedInstall() else { return }
+        try await Task.detached { try d.remove(log: log) }.value
+        var c = setup.load()
+        c.movedFrom = nil
+        try setup.save(c)
+        try? FileManager.default.removeItem(at: root.appending(path: "move"))
+        log("Removed the database copy kept for the move")
+    }
+
     // MARK: settings
 
     /// Takes effect right away: the server and collector read the folder
