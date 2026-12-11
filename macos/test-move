@@ -4,7 +4,8 @@
 #
 #   macos/test-move [--keep]
 #
-# It makes a throwaway Docker install of this repo's main branch under
+# It makes a throwaway Docker install of this repo's main branch
+# (HIPPOCAMPUS_TEST_DOCKER_BRANCH for another) under
 # /tmp/hippo-movetest with a fake HOME (its own ~/.claude and ~/.config,
 # compose project hippocampus-movetest, port 18800), so nothing real is
 # read or changed; the app side uses its own data folder
@@ -82,7 +83,9 @@ rm -rf "$T" "$R"
 app delete-token
 mkdir -p "$H/.claude/projects/-tmp-movetest" "$H/.claude/memory" "$H/repos/beta-repo" "$R"
 ln -s "$MODELS" "$R/models"
-git clone -q -b main "$repo" "$T/hippocampus"
+# The Docker install's code: main by default (what people have now), or
+# another branch, such as one with server changes still to release.
+git clone -q -b "${HIPPOCAMPUS_TEST_DOCKER_BRANCH:-main}" "$repo" "$T/hippocampus"
 sid=0badc0de-3333-4222-8333-444455556666
 {
   printf '%s\n' '{"type":"user","uuid":"m-1","sessionId":"'$sid'","timestamp":"2026-12-09T09:00:00Z","cwd":"/tmp","message":{"role":"user","content":"Where do the sourdough starters live in winter?"}}'
