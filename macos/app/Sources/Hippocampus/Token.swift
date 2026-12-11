@@ -32,6 +32,13 @@ enum Token {
         return t
     }
 
+    /// Moves the token to the account for a renamed data folder.
+    static func move(from old: String, to new: URL) throws {
+        guard read(new.lastPathComponent) == nil, let t = read(old) else { return }
+        try store(t, account: new.lastPathComponent)
+        SecItemDelete(query(old) as CFDictionary)
+    }
+
     static func delete(root: URL) {
         SecItemDelete(query(root.lastPathComponent) as CFDictionary)
     }

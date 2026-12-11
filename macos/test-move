@@ -8,7 +8,7 @@
 # /tmp/hippo-movetest with a fake HOME (its own ~/.claude and ~/.config,
 # compose project hippocampus-movetest, port 18800), so nothing real is
 # read or changed; the app side uses its own data folder
-# (hippocampus-movetest) with the model linked from hippocampus-test's.
+# (hippocampus-movetest) with the model linked from the app's own.
 # Then: a move that fails on purpose (Docker must be running again and
 # the app left empty), the real move through the setup window (same
 # search results, nothing re-embedded or resent, the plugin switched
@@ -24,7 +24,11 @@ ARCH="${ARCH:-$(uname -m)}"   # which build (macos/build/<arch>/); x86_64 runs u
 export ARCH
 A="$here/build/$ARCH/Hippocampus.app/Contents/MacOS/Hippocampus"
 R="$HOME/Library/Application Support/hippocampus-movetest"
-MODELS="${HIPPOCAMPUS_TEST_MODELS:-$HOME/Library/Application Support/hippocampus-test/models}"
+MODELS="${HIPPOCAMPUS_TEST_MODELS:-}"
+for d in hippocampus hippocampus-test; do   # a model already on this Mac
+  [ -n "$MODELS" ] || [ ! -f "$HOME/Library/Application Support/$d/models/embeddinggemma-300m.verified" ] \
+    || MODELS="$HOME/Library/Application Support/$d/models"
+done
 export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
 fails=0
 ok() { printf '  ok    %s\n' "$1"; }

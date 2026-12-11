@@ -165,8 +165,11 @@ if moveMode == nil {
         to: outsideMemory.appending(path: "lantern.md"), atomically: true, encoding: .utf8)
     try JSONSerialization.data(withJSONObject: ["autoMemoryDirectory": outsideMemory.path])
         .write(to: claudeDir.appending(path: "settings.json"))
+    // A model already on this Mac: the installed app's, or a test install's.
     let models = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HIPPOCAMPUS_TEST_MODELS"]
-                     ?? support.appending(path: "hippocampus-test/models").path)
+                     ?? ["hippocampus", "hippocampus-test"].map { support.appending(path: "\($0)/models").path }
+                        .first { fm.fileExists(atPath: $0 + "/embeddinggemma-300m.verified") }
+                     ?? support.appending(path: "hippocampus/models").path)
     if fm.fileExists(atPath: models.path) {
         try fm.createSymbolicLink(at: root.appending(path: "models"), withDestinationURL: models)
     } else {

@@ -42,17 +42,52 @@ var signalSources: [DispatchSourceSignal] = []
 // Older macOS passes a -psn_ argument to apps it opens; it isn't a command.
 let command = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-psn") })
 
-/// ~/Library/Application Support/<name>; a test name until the real app
-/// exists, so nothing here collides with its data.
+/// ~/Library/Application Support/hippocampus, or another name for tests
+/// (HIPPOCAMPUS_DATA_NAME), so they never touch the real data.
 func supportRoot() throws -> URL {
     let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                               appropriateFor: nil, create: true)
-    let name = ProcessInfo.processInfo.environment["HIPPOCAMPUS_DATA_NAME"] ?? "hippocampus-test"
+    let name = ProcessInfo.processInfo.environment["HIPPOCAMPUS_DATA_NAME"] ?? "hippocampus"
     return support.appending(path: name, directoryHint: .isDirectory)
+}
+
+/// Before 0.6.0 the app kept its data under "hippocampus-test". If that's
+/// there and set up, and the real folder isn't, it becomes the real one:
+/// the folder is renamed, the keychain token moves to the new account, and
+/// Claude Code's plugin is set up again, since its marketplace path was
+/// inside the old folder. Tests name the old folder with
+/// HIPPOCAMPUS_LEGACY_NAME; without it this only runs for the real folder.
+func moveLegacyData() {
+    let env = ProcessInfo.processInfo.environment
+    guard let root = try? supportRoot(),
+          env["HIPPOCAMPUS_DATA_NAME"] == nil || env["HIPPOCAMPUS_LEGACY_NAME"] != nil else { return }
+    let old = root.deletingLastPathComponent().appending(path: env["HIPPOCAMPUS_LEGACY_NAME"] ?? "hippocampus-test",
+                                                         directoryHint: .isDirectory)
+    let fm = FileManager.default
+    guard !fm.fileExists(atPath: root.path(percentEncoded: false)),
+          fm.fileExists(atPath: old.appending(path: "setup.json").path(percentEncoded: false)) else { return }
+    Postgres(home: bundle.appending(path: "Contents/Postgres", directoryHint: .isDirectory), root: old).stopLeftover()
+    do {
+        try fm.moveItem(at: old, to: root)
+        try Token.move(from: old.lastPathComponent, to: root)
+        let setup = Setup(bundle: bundle, root: root)
+        let choices = setup.load()
+        if choices.done, let claude = setup.checks().claude {
+            _ = try setup.installPlugin(claude: claude, url: "http://127.0.0.1:\(Stack.Settings().port)",
+                                        token: try Token.get(root: root), allowTools: choices.allowTools)
+        }
+        say("moved \(old.lastPathComponent) to \(root.lastPathComponent)")
+    } catch {
+        say("couldn't move \(old.lastPathComponent) to \(root.lastPathComponent): \(error)")
+    }
 }
 
 func modelStore() throws -> ModelStore {
     ModelStore(dir: try supportRoot().appending(path: "models", directoryHint: .isDirectory))
+}
+
+if command == nil || command == "run-stack" || command == "setup" {
+    moveLegacyData()
 }
 
 switch command {
