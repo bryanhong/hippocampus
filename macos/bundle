@@ -27,6 +27,12 @@ build="$here/build"
 ARCH="${ARCH:-$(uname -m)}"
 case "$ARCH" in arm64|x86_64) ;; *) echo "ARCH is arm64 or x86_64" >&2; exit 2 ;; esac
 out="$build/$ARCH"
+# The oldest macOS each build runs on, which Package.swift builds for.
+# Intel keeps 13.3 for older Intel Macs (llama.cpp's framework needs 13.3);
+# Apple silicon needs 15: built for 13.3, llama.cpp's Metal code there
+# chose GPU kernels its library doesn't have and crashed.
+case "$ARCH" in arm64) MIN_MACOS=15.0 ;; x86_64) MIN_MACOS=13.3 ;; esac
+export HIPPOCAMPUS_MIN_MACOS="$MIN_MACOS"
 app="$out/Hippocampus.app"
 id=io.github.bryanhong.hippocampus
 
@@ -40,8 +46,12 @@ if [ -z "${SIGN_IDENTITY:-}" ]; then
   [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY=-
 fi
 
-swift build -c release --arch "$ARCH" --package-path "$here/app" >/dev/null
-bin=$(swift build -c release --arch "$ARCH" --package-path "$here/app" --show-bin-path)
+# No manifest cache: Package.swift reads HIPPOCAMPUS_MIN_MACOS, which a
+# cached manifest wouldn't see change between the two builds.
+swift build -c release --arch "$ARCH" --manifest-cache none --package-path "$here/app" >/dev/null
+bin=$(swift build -c release --arch "$ARCH" --manifest-cache none --package-path "$here/app" --show-bin-path)
+built_min=$(otool -l "$bin/Hippocampus" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')
+[ "$built_min" = "$MIN_MACOS" ] || { echo "the app was built for macOS $built_min, not $MIN_MACOS" >&2; exit 1; }
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
@@ -67,7 +77,7 @@ swift "$here/icons/make-icons.swift" "$build/icons" >/dev/null
 cp "$build/icons/MenuIcon.png" "$build/icons/MenuIcon@2x.png" "$app/Contents/Resources/"
 # The app icon: Assets.car for macOS 26 and later, AppIcon.icns for older.
 xcrun actool "$build/icons/AppIcon.icon" --compile "$app/Contents/Resources" --platform macosx \
-  --minimum-deployment-target 13.3 --app-icon AppIcon \
+  --minimum-deployment-target "$MIN_MACOS" --app-icon AppIcon \
   --output-partial-info-plist "$build/icons/partial.plist" >/dev/null
 version=$(git -C "$here" describe --tags --always 2>/dev/null | sed 's/^v//')
 cat > "$app/Contents/Info.plist" <<EOF
@@ -83,7 +93,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version:-0}</string>
   <key>CFBundleVersion</key><string>${version:-0}</string>
-  <key>LSMinimumSystemVersion</key><string>13.3</string>
+  <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>

@@ -1,9 +1,17 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+// The oldest macOS this build runs on, set by macos/bundle per kind of Mac:
+// 15.0 for Apple silicon, 13.3 for Intel (older Intel Macs; llama.cpp's
+// framework needs 13.3). It's a build setting, not just a label: built for
+// 13.3, llama.cpp's Metal code on Apple silicon picked GPU kernels its
+// library doesn't have and crashed on the first embedding.
+let minMacOS = ProcessInfo.processInfo.environment["HIPPOCAMPUS_MIN_MACOS"] ?? "15.0"
 
 let package = Package(
     name: "Hippocampus",
-    platforms: [.macOS("13.3")],
+    platforms: [.macOS(minMacOS)],
     targets: [
         // llama.cpp's own prebuilt XCFramework, pinned to the release whose
         // embeddings were checked against Ollama's (ModelStore.swift).

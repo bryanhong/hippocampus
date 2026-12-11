@@ -406,10 +406,20 @@ if let f = find("settings.forget") { press(f) }
 check(wait(5) { window("Forget a Conversation") != nil }, "Forget a Conversation… opens its window")
 check(wait(10) { find("forget.button.\(sid)") != nil }, "the test conversation is listed")
 check(window("Forget a Conversation").map(texts)?.contains { $0.contains("tune the harpsichord") } ?? false, "it shows what was typed first")
+/// Puts text in a field as typing would. Built for macOS 15, SwiftUI's
+/// binding only notices a value set through accessibility once a key
+/// arrives, so a space and a delete follow (the text ends up the same).
+func type(_ text: String, into e: AXUIElement) {
+    AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString)
+    for key: CGKeyCode in [49, 51] {
+        for down in [true, false] { CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)?.postToPid(pid) }
+    }
+}
 if let s = find("forget.search") {
-    AXUIElementSetAttributeValue(s, kAXValueAttribute as CFString, "nothing like this" as CFString)
+    type("nothing like this", into: s)
     check(wait(3) { find("forget.button.\(sid)") == nil }, "search filters the list")
-    AXUIElementSetAttributeValue(s, kAXValueAttribute as CFString, "harpsichord" as CFString)
+    type("harpsichord", into: s)
     check(wait(3) { find("forget.button.\(sid)") != nil }, "search finds it by what was typed")
 }
 if let b = find("forget.button.\(sid)") { press(b) }
@@ -458,7 +468,11 @@ check(wait(60) { label("settings.message")?.contains("Start a new Claude Code se
       "Set Up Claude Code Again works")
 
 step("Reopening and quitting")
-sh(["open", app.path])
+// With the test's settings: if the app weren't running any more, a bare
+// open would start a copy on the default data folder.
+var reopen = ["open"]
+for (k, v) in env.sorted(by: { $0.key < $1.key }) { reopen += ["--env", "\(k)=\(v)"] }
+sh(reopen + [app.path])
 check(wait(5) { window("hippocampus") != nil }, "opening the app again shows the status window")
 _ = menu(press: "Quit hippocampus")
 check(wait(20) { running().isEmpty }, "Quit quits")
