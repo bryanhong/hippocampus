@@ -321,6 +321,26 @@ check(stored("conversation") == 0, "its exchanges are gone from hippocampus")
 check(fm.fileExists(atPath: transcript.path), "the transcript file is still there (Trash wasn't ticked)")
 if let w = window("Forget a Conversation"), let close = attr(w, kAXCloseButtonAttribute) { press(close as! AXUIElement) }
 
+step("New conversations are collected right away")
+// The collector's own pass is every 5 minutes; the app's watcher should
+// ask for a run within about half a minute of a new transcript.
+let sid2 = "0badc0de-2222-4222-8333-444455556666"
+let second = lines.map { l -> [String: Any] in
+    var l = l
+    if l["sessionId"] != nil { l["sessionId"] = sid2 }
+    l["uuid"] = "2-" + (l["uuid"] as? String ?? "")
+    if var m = l["message"] as? [String: Any], m["role"] as? String == "user" {
+        m["content"] = (m["content"] as? String ?? "") == "And the bass strings?" ? "What about the pedals?" : "Which wax works on the canoe paddles?"
+        l["message"] = m
+    }
+    return l
+}
+let t0 = Date()
+try second.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
+    .joined(separator: "\n").appending("\n").write(to: convo.appending(path: "\(sid2).jsonl"), atomically: true, encoding: .utf8)
+check(wait(60) { stored("conversation") >= 2 }, "a new transcript is collected without waiting for the 5-minute pass")
+print("        (\(Int(Date().timeIntervalSince(t0))) s)")
+
 if let w = window("hippocampus Settings"), let close = attr(w, kAXCloseButtonAttribute) {
     press(close as! AXUIElement)
 }

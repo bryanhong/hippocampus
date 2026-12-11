@@ -35,6 +35,8 @@ final class AppModel: ObservableObject {
     private var stack: Stack?
     private var embeds: EmbedServer?
     private var poller: Timer?
+    /// Asks the collector to run when conversations or memory change.
+    private var watcher: Watcher?
 
     init() {
         var s = Stack.Settings()
@@ -105,6 +107,10 @@ final class AppModel: ObservableObject {
             self.stack = stack
             phase = .running
             startPolling()
+            let claude = settings.claudeDir
+            watcher = Watcher(paths: [claude.appending(path: "projects"), claude.appending(path: "memory")]) {
+                Task { @MainActor in self.collectNow() }
+            }
         } catch {
             phase = .failed("\(error)")
             throw error
@@ -213,6 +219,7 @@ final class AppModel: ObservableObject {
         guard isRunning else { return }
         phase = .stopping
         poller?.invalidate()
+        watcher = nil
         let stack = stack, embeds = embeds
         self.stack = nil
         self.embeds = nil
@@ -229,6 +236,7 @@ final class AppModel: ObservableObject {
     /// For quitting: stops everything before returning.
     func stopNow() {
         poller?.invalidate()
+        watcher = nil
         stack?.stop()
         embeds?.shutdown()
         stack = nil
