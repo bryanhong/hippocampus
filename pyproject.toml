@@ -1,6 +1,6 @@
 [project]
 name = "hippocampus"
-version = "0.1.0"
+version = "0.6.0"
 description = "Searchable memory of your Claude Code conversations and repo docs, running on your own computer"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

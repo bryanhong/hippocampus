@@ -79,7 +79,10 @@ cp "$build/icons/MenuIcon.png" "$build/icons/MenuIcon@2x.png" "$app/Contents/Res
 xcrun actool "$build/icons/AppIcon.icon" --compile "$app/Contents/Resources" --platform macosx \
   --minimum-deployment-target "$MIN_MACOS" --app-icon AppIcon \
   --output-partial-info-plist "$build/icons/partial.plist" >/dev/null
-version=$(git -C "$here" describe --tags --always 2>/dev/null | sed 's/^v//')
+# The release version is the plugin's (plugin.json), which hippocampus
+# releases already go by; the build number counts commits.
+version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$here/../plugin/.claude-plugin/plugin.json")
+buildnum=$(git -C "$here" rev-list --count HEAD 2>/dev/null || echo 1)
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -92,7 +95,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version:-0}</string>
-  <key>CFBundleVersion</key><string>${version:-0}</string>
+  <key>CFBundleVersion</key><string>${buildnum:-1}</string>
   <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
   <key>LSUIElement</key><true/>
 </dict>
