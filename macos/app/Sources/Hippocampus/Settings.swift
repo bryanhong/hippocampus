@@ -116,13 +116,15 @@ struct SettingsView: View {
             Task { hasDocker = await Task.detached { setup.movedInstall() != nil }.value }
         }
         // Loading the saved values in onAppear also fires these; only a
-        // value that differs from what's saved is a change.
-        .onChange(of: folders) { old, new in
-            guard loaded, new != model.setup.load().folders else { return }
-            let removed = old.filter { !new.contains($0) }
+        // value that differs from what's saved is a change. (The one-value
+        // onChange, for macOS 13; the saved list is the "before".)
+        .onChange(of: folders) { new in
+            let saved = model.setup.load().folders
+            guard loaded, new != saved else { return }
+            let removed = saved.filter { !new.contains($0) }
             Task { await save(new, removed: removed) }
         }
-        .onChange(of: allowTools) { _, on in
+        .onChange(of: allowTools) { on in
             guard loaded, on != model.setup.load().allowTools else { return }
             working = true
             Task {

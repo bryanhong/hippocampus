@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Hippocampus",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("13.3")],
     targets: [
         // llama.cpp's own prebuilt XCFramework, pinned to the release whose
         // embeddings were checked against Ollama's (ModelStore.swift).

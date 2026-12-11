@@ -20,9 +20,20 @@ import ApplicationServices
 
 // MARK: setup
 
+// Unbuffered, so a run that stops early still shows how far it got.
+setvbuf(stdout, nil, _IONBF, 0)
 let fm = FileManager.default
 let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let app = repo.appending(path: "macos/build/Hippocampus.app")
+// ARCH picks the build to test (macos/build/<arch>/): this Mac's kind by
+// default; x86_64 on Apple silicon runs the Intel build under Rosetta.
+let arch = ProcessInfo.processInfo.environment["ARCH"] ?? {
+    #if arch(arm64)
+    return "arm64"
+    #else
+    return "x86_64"
+    #endif
+}()
+let app = repo.appending(path: "macos/build/\(arch)/Hippocampus.app")
 let bundleID = "io.github.bryanhong.hippocampus"
 let tmp = URL(fileURLWithPath: "/tmp/hippocampus-uitest")
 let support = fm.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
@@ -70,12 +81,18 @@ func sh(_ args: [String], env: [String: String] = [:], input: String? = nil) -> 
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
+// A locked screen shows no app windows, so every check would fail for a
+// reason that has nothing to do with the app.
+if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true {
+    print("The screen is locked; the windows can't be tested. Unlock it and run again (and leave the Mac alone while it runs).")
+    exit(2)
+}
 guard AXIsProcessTrusted() else {
     print("This needs Accessibility permission for the app running it (System Settings > Privacy & Security > Accessibility).")
     exit(2)
 }
 guard fm.fileExists(atPath: app.path) else {
-    print("Build the app first: macos/bundle")
+    print("Build the app first: ARCH=\(arch) macos/bundle")
     exit(2)
 }
 
@@ -95,6 +112,22 @@ if !running().isEmpty {
     print("Quitting the running hippocampus app (it would share ports with the test).")
     running().forEach { $0.terminate() }
     _ = wait(20) { running().isEmpty }
+}
+// Anything an earlier run left (a test that stopped part way): its
+// Postgres for a test data folder, and Python children.
+if leftovers() > 0 {
+    print("Stopping what an earlier run left running:\n" + lastLeftovers)
+    sh(["pkill", "-f", "Hippocampus.app/Contents/Python/bin/python3"])
+    for line in sh(["ps", "-axo", "command="]).1.split(separator: "\n")
+    where line.contains("Hippocampus.app/Contents/Postgres/bin/postgres") && line.contains("-D ") {
+        let exe = String(line.split(separator: " ")[0])
+        if let r = line.range(of: " -D "), let end = line.range(of: "/ -c ", range: r.upperBound..<line.endIndex),
+           line[r.upperBound..<end.lowerBound].contains("hippocampus-") && (line.contains("uitest") || line.contains("movetest")) {
+            sh([exe.replacingOccurrences(of: "bin/postgres", with: "bin/pg_ctl"), "-D",
+                String(line[r.upperBound..<end.lowerBound]), "-m", "fast", "-w", "stop"])
+        }
+    }
+    _ = wait(10) { leftovers() == 0 }
 }
 
 let claudeDir = tmp.appending(path: "claude"), claudeConfig = tmp.appending(path: "claude-config")
@@ -372,7 +405,7 @@ check(wait(60) { stored("conversation") >= 2 }, "the test conversation was colle
 if let f = find("settings.forget") { press(f) }
 check(wait(5) { window("Forget a Conversation") != nil }, "Forget a Conversation… opens its window")
 check(wait(10) { find("forget.button.\(sid)") != nil }, "the test conversation is listed")
-check(texts(window("Forget a Conversation")!).contains { $0.contains("tune the harpsichord") }, "it shows what was typed first")
+check(window("Forget a Conversation").map(texts)?.contains { $0.contains("tune the harpsichord") } ?? false, "it shows what was typed first")
 if let s = find("forget.search") {
     AXUIElementSetAttributeValue(s, kAXValueAttribute as CFString, "nothing like this" as CFString)
     check(wait(3) { find("forget.button.\(sid)") == nil }, "search filters the list")

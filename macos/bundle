@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds macos/build/Hippocampus.app: the Swift app, llama.cpp's framework,
+# Builds macos/build/<arch>/Hippocampus.app (ARCH: arm64, the default on
+# Apple silicon, or x86_64 for Intel Macs; one app per kind of Mac): the Swift app, llama.cpp's framework,
 # the Postgres that macos/postgres/build made and the Python that
 # macos/python/build made, signed from the inside
 # out with the hardened runtime (which notarization requires). The
@@ -23,11 +24,14 @@ notarize=0
 
 here=$(cd "$(dirname "$0")" && pwd)
 build="$here/build"
-app="$build/Hippocampus.app"
+ARCH="${ARCH:-$(uname -m)}"
+case "$ARCH" in arm64|x86_64) ;; *) echo "ARCH is arm64 or x86_64" >&2; exit 2 ;; esac
+out="$build/$ARCH"
+app="$out/Hippocampus.app"
 id=io.github.bryanhong.hippocampus
 
-[ -d "$build/postgres/bin" ] || { echo "run macos/postgres/build first" >&2; exit 1; }
-[ -x "$build/python/bin/python3" ] || { echo "run macos/python/build first" >&2; exit 1; }
+[ -d "$out/postgres/bin" ] || { echo "run ARCH=$ARCH macos/postgres/build first" >&2; exit 1; }
+[ -x "$out/python/bin/python3" ] || { echo "run ARCH=$ARCH macos/python/build first" >&2; exit 1; }
 
 if [ -z "${SIGN_IDENTITY:-}" ]; then
   ids=$(security find-identity -v -p codesigning)
@@ -36,8 +40,8 @@ if [ -z "${SIGN_IDENTITY:-}" ]; then
   [ -n "$SIGN_IDENTITY" ] || SIGN_IDENTITY=-
 fi
 
-swift build -c release --package-path "$here/app" >/dev/null
-bin=$(swift build -c release --package-path "$here/app" --show-bin-path)
+swift build -c release --arch "$ARCH" --package-path "$here/app" >/dev/null
+bin=$(swift build -c release --arch "$ARCH" --package-path "$here/app" --show-bin-path)
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
@@ -49,8 +53,11 @@ otool -l "$app/Contents/MacOS/Hippocampus" | awk '/LC_RPATH/ {getline; getline; 
     install_name_tool -delete_rpath "$p" "$app/Contents/MacOS/Hippocampus"
   done
 ditto "$bin/llama.framework" "$app/Contents/Frameworks/llama.framework"
-cp -R "$build/postgres" "$app/Contents/Postgres"
-cp -R "$build/python" "$app/Contents/Python"
+# llama.cpp ships both kinds of Mac in one file; keep this one's.
+lipo "$app/Contents/Frameworks/llama.framework/Versions/A/llama" -thin "$ARCH" \
+  -output "$app/Contents/Frameworks/llama.framework/Versions/A/llama"
+cp -R "$out/postgres" "$app/Contents/Postgres"
+cp -R "$out/python" "$app/Contents/Python"
 mkdir -p "$app/Contents/Resources"
 cp "$here/app/Resources/launch.py" "$here/app/Resources/setup.py" "$app/Contents/Resources/"
 # The Claude Code plugin and its marketplace file, which first run installs.
@@ -60,7 +67,7 @@ swift "$here/icons/make-icons.swift" "$build/icons" >/dev/null
 cp "$build/icons/MenuIcon.png" "$build/icons/MenuIcon@2x.png" "$app/Contents/Resources/"
 # The app icon: Assets.car for macOS 26 and later, AppIcon.icns for older.
 xcrun actool "$build/icons/AppIcon.icon" --compile "$app/Contents/Resources" --platform macosx \
-  --minimum-deployment-target 14.0 --app-icon AppIcon \
+  --minimum-deployment-target 13.3 --app-icon AppIcon \
   --output-partial-info-plist "$build/icons/partial.plist" >/dev/null
 version=$(git -C "$here" describe --tags --always 2>/dev/null | sed 's/^v//')
 cat > "$app/Contents/Info.plist" <<EOF
@@ -76,7 +83,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version:-0}</string>
   <key>CFBundleVersion</key><string>${version:-0}</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>13.3</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
@@ -101,7 +108,7 @@ echo "built $app ($(du -sh "$app" | cut -f1)), signed by: $SIGN_IDENTITY"
 
 [ "$notarize" = 1 ] || exit 0
 [ -n "$ts" ] || { echo "notarizing needs a Developer ID Application identity" >&2; exit 1; }
-zip="$build/Hippocampus-notarize.zip"
+zip="$out/Hippocampus-notarize.zip"
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 result=$(xcrun notarytool submit "$zip" --keychain-profile "${NOTARY_PROFILE:-hippocampus-notary}" --wait 2>&1)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Postgres and pgvector for the Mac app, into macos/build/postgres
+# Builds Postgres and pgvector for the Mac app, into macos/build/<arch>/postgres
 # (bin, lib, share). The app copies that folder into its bundle. Postgres
 # finds its lib and share folders relative to its own binaries, so the
 # folder works wherever it ends up; this script points the libpq
@@ -9,19 +9,30 @@
 # build itself runs in a temporary folder, because Postgres's extension
 # build (PGXS) breaks on a path with a space in it.
 set -eu
+# ARCH is arm64 (Apple silicon, the default on one) or x86_64 (Intel). An
+# Intel build on Apple silicon reruns this under Rosetta, so the compiler
+# and configure see an Intel Mac and build for one.
+ARCH="${ARCH:-$(uname -m)}"
+export ARCH
+case "$ARCH" in arm64|x86_64) ;; *) echo "ARCH is arm64 or x86_64" >&2; exit 2 ;; esac
+if [ "$(uname -m)" != "$ARCH" ]; then exec arch -"$ARCH" /bin/sh "$0" "$@"; fi
+# Xcode's compiler may itself be Apple silicon only, so say which kind
+# of Mac to compile for rather than rely on Rosetta for that.
+export CC="cc -arch $ARCH" CXX="c++ -arch $ARCH"
 
 PG_VERSION=16.16
 PG_SHA256=9d5cd8633043b75740d5d59749c6b7365e6aeb53c47098b1a5e80bb18f87881a
 PGVECTOR_VERSION=0.8.7
 PGVECTOR_SHA256=cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
 
-# The oldest macOS the app supports.
-export MACOSX_DEPLOYMENT_TARGET=14.0
+# The oldest macOS the app supports (llama.cpp's framework needs 13.3).
+export MACOSX_DEPLOYMENT_TARGET=13.3
 
 here=$(cd "$(dirname "$0")" && pwd)
 build="$here/../build"
 src="$build/src"
-final="$build/postgres"
+final="$build/$ARCH/postgres"
+mkdir -p "$build/$ARCH"
 work=$(mktemp -d /tmp/hippocampus-pg.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 # A prefix without "postgres" in it gives the usual layout: modules in

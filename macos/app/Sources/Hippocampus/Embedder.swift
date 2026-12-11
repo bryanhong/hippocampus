@@ -30,7 +30,14 @@ final class Embedder {
         }, nil)
         llama_backend_init()
         var mp = llama_model_default_params()
+        #if arch(x86_64)
+        // Intel Macs: on the processor. The model's weights are BF16, which
+        // llama.cpp's Metal code for Intel Macs has no kernels for (and
+        // their Intel and AMD GPUs can't do); it aborts on the first batch.
+        mp.n_gpu_layers = 0
+        #else
         mp.n_gpu_layers = -1  // every layer on the GPU
+        #endif
         guard let m = llama_model_load_from_file(modelPath, mp) else {
             throw Failure(description: "couldn't load the model at \(modelPath)")
         }
@@ -41,6 +48,10 @@ final class Embedder {
         cp.n_seq_max = UInt32(maxSeqs)
         cp.kv_unified = true             // the sequences share the 2,048 tokens
         cp.embeddings = true
+        #if arch(x86_64)
+        cp.offload_kqv = false
+        cp.op_offload = false
+        #endif
         guard let c = llama_init_from_model(m, cp) else {
             llama_model_free(m)
             throw Failure(description: "couldn't create a llama.cpp context")

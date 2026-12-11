@@ -20,7 +20,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 T=/tmp/hippo-movetest
 H=$T/home
-A="$here/build/Hippocampus.app/Contents/MacOS/Hippocampus"
+ARCH="${ARCH:-$(uname -m)}"   # which build (macos/build/<arch>/); x86_64 runs under Rosetta here
+export ARCH
+A="$here/build/$ARCH/Hippocampus.app/Contents/MacOS/Hippocampus"
 R="$HOME/Library/Application Support/hippocampus-movetest"
 MODELS="${HIPPOCAMPUS_TEST_MODELS:-$HOME/Library/Application Support/hippocampus-test/models}"
 export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
@@ -50,13 +52,22 @@ r = json.load(sys.stdin)
 print([(x["source"], (x.get("title") or x["text"])[:30]) for x in r[:2]])'
   done
 }
-stack_up() { app run-stack --claude-dir "$H/.claude" >"$T/stack.log" 2>&1 &
+stack_up() {
+  # Something else on the port (a run that stopped part way) would answer
+  # instead of this app and make every check after this meaningless.
+  if lsof -nP -iTCP:18765 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "  port 18765 is already taken:"; lsof -nP -iTCP:18765 -sTCP:LISTEN | tail -n +2; return 1
+  fi
+  app run-stack --claude-dir "$H/.claude" >"$T/stack.log" 2>&1 &
   for _ in $(seq 1 120); do lsof -nP -iTCP:18765 -sTCP:LISTEN >/dev/null 2>&1 && return 0; pause 0.5; done; return 1; }
 stack_down() { pkill -INT -f "MacOS/Hippocampus run-stack"
   for _ in $(seq 1 40); do pgrep -f "MacOS/Hippocampus" >/dev/null || return 0; pause 0.5; done; }
 
 docker info >/dev/null 2>&1 || { echo "Start Docker Desktop first."; exit 2; }
-[ -x "$A" ] || { echo "Build the app first: macos/bundle"; exit 2; }
+if ioreg -n Root -d1 -a 2>/dev/null | grep -A1 CGSSessionScreenIsLocked | grep -q true; then
+  echo "The screen is locked; the windows can't be tested. Unlock it and run again."; exit 2
+fi
+[ -x "$A" ] || { echo "Build the app first: ARCH=$ARCH macos/bundle"; exit 2; }
 osascript -e 'tell application id "io.github.bryanhong.hippocampus" to quit' >/dev/null 2>&1
 stack_down
 
