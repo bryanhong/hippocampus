@@ -311,6 +311,13 @@ ID stays in the list of forgotten sessions; nothing else of it is kept.
 
 Embeddings are what make search by meaning work.
 
+The model is Google's EmbeddingGemma, which is provided under and subject
+to the [Gemma Terms of Use](https://ai.google.dev/gemma/terms), including
+its [Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy).
+It's downloaded from Ollama's registry (by Docker, the Ollama app, or the
+Mac app, which keeps a copy of the terms next to it); hippocampus doesn't
+distribute it.
+
 **The Mac app** embeds itself, with llama.cpp: on the GPU on Apple
 silicon, on the processor on Intel Macs. Nothing to choose. It runs the
 same pinned model build as Ollama, so its embeddings match Ollama's and a

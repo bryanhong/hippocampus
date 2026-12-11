@@ -113,7 +113,7 @@ struct FirstRunView: View {
         Toggle("Start hippocampus when you log in", isOn: $startAtLogin)
             .accessibilityIdentifier("firstrun.startAtLogin")
 
-        Text("The first start fetches the 600 MB search model, or uses Ollama's copy if this Mac has one.")
+        Text("The first start fetches the 600 MB search model, or uses Ollama's copy if this Mac has one. It's Google's EmbeddingGemma, provided under and subject to the Gemma Terms of Use (ai.google.dev/gemma/terms); a copy is kept with it.")
             .font(.callout).foregroundStyle(.secondary)
 
         HStack {
