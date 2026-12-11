@@ -43,7 +43,7 @@ for arch in arm64 x86_64; do
   cp "$zip" "$check/"
   xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$check/$(basename "$zip")"
   (cd "$check" && ditto -x -k "$(basename "$zip")" . \
-     && spctl -a -t exec Hippocampus.app 2>&1 | grep -q accepted) \
+     && spctl -a -vv -t exec Hippocampus.app 2>&1 | grep -q "source=Notarized Developer ID") \
     || { echo "Gatekeeper doesn't accept $zip" >&2; rm -rf "$check"; exit 1; }
   got=$(lipo -archs "$check/Hippocampus.app/Contents/MacOS/Hippocampus")
   shown=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$check/Hippocampus.app/Contents/Info.plist")
