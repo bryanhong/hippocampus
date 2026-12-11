@@ -26,6 +26,7 @@ enum SettingsWindow {
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @StateObject private var login = LoginItem()
+    @ObservedObject private var updates = AppDelegate.updates
     @State private var folders: [String] = []
     @State private var allowTools = true
     @State private var loaded = false
@@ -53,6 +54,9 @@ struct SettingsView: View {
                    isOn: Binding(get: { login.enabled }, set: { login.set($0) }))
                 .accessibilityIdentifier("settings.startAtLogin")
             if let p = login.problem { Text(p).foregroundStyle(.red) }
+            Toggle("Check for updates once a day (asks GitHub for the latest hippocampus release)",
+                   isOn: Binding(get: { updates.enabled }, set: { updates.enabled = $0 }))
+                .accessibilityIdentifier("settings.checkUpdates")
 
             GroupBox("Claude Code") {
                 VStack(alignment: .leading, spacing: 8) {

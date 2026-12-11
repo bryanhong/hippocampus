@@ -165,6 +165,12 @@ if moveMode == nil {
         to: outsideMemory.appending(path: "lantern.md"), atomically: true, encoding: .utf8)
     try JSONSerialization.data(withJSONObject: ["autoMemoryDirectory": outsideMemory.path])
         .write(to: claudeDir.appending(path: "settings.json"))
+    // A newer "release", in place of GitHub's, for the update check.
+    try JSONSerialization.data(withJSONObject: [
+        "tag_name": "v99.0.0", "html_url": "https://example.invalid/release",
+        "assets": [["name": "hippocampus-99.0.0-apple-silicon.zip", "browser_download_url": "https://example.invalid/as.zip"],
+                   ["name": "hippocampus-99.0.0-intel.zip", "browser_download_url": "https://example.invalid/intel.zip"]],
+    ]).write(to: tmp.appending(path: "latest.json"))
     // A model already on this Mac: the installed app's, or a test install's.
     let models = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HIPPOCAMPUS_TEST_MODELS"]
                      ?? ["hippocampus", "hippocampus-test"].map { support.appending(path: "\($0)/models").path }
@@ -182,12 +188,14 @@ let env: [String: String] = moveMode != nil ? [
     "HIPPOCAMPUS_CLAUDE_DIR": moveHome.appending(path: ".claude").path,
     "CLAUDE_CONFIG_DIR": moveHome.appending(path: ".claude").path,
     "XDG_CONFIG_HOME": moveHome.appending(path: ".config").path,
+    "HIPPOCAMPUS_UPDATE_URL": "file:///nonexistent/latest.json",   // no request to GitHub from tests
 ] : [
     "HIPPOCAMPUS_DATA_NAME": "hippocampus-uitest",
     "HIPPOCAMPUS_CLAUDE_DIR": claudeDir.path,
     "CLAUDE_CONFIG_DIR": claudeConfig.path,
     "XDG_CONFIG_HOME": xdg.path,
     "HIPPOCAMPUS_UITEST_PICK": repos.path,
+    "HIPPOCAMPUS_UPDATE_URL": tmp.appending(path: "latest.json").absoluteString,
 ]
 
 func launch() -> pid_t? {
@@ -375,6 +383,9 @@ _ = menu(press: "Settings…")
 check(wait(3) { window("hippocampus Settings") != nil }, "Settings… opens Settings on the first click")
 check(wait(2) { frontOwner() == pid }, "the Settings window is in front of other apps")
 
+step("Update check")
+check(wait(10) { menu().contains("Update Available: 99.0.0…") }, "the menu offers a newer release")
+
 step("Settings")
 check(!wait(1.5) { find("settings.message") != nil }, "no message when Settings opens")
 _ = api("POST", "/repos/add", ["path": alpha.path])
@@ -399,6 +410,11 @@ if let t = find("settings.allowTools") { press(t) }
 check(wait(5) { rules() == 0 }, "turning off the everyday tools removes the rules")
 if let t = find("settings.allowTools") { press(t) }
 check(wait(5) { rules() == 9 }, "turning them on adds them back")
+check(isOn("settings.checkUpdates"), "update checks are on by default")
+if let t = find("settings.checkUpdates") { press(t) }
+check(wait(5) { !menu().contains("Update Available: 99.0.0…") }, "turning them off drops the offer")
+if let t = find("settings.checkUpdates") { press(t) }   // as it was: the setting is shared with a real install
+check(wait(10) { menu().contains("Update Available: 99.0.0…") }, "turning them on checks again")
 func stored(_ source: String) -> Int {
     ((api("GET", "/status")["stored"] as? [String: Any])?[source] as? [String: Any])?["items"] as? Int ?? 0
 }

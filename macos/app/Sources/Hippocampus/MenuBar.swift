@@ -19,7 +19,7 @@ struct HippocampusApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(model: AppDelegate.model)
+            MenuContent(model: AppDelegate.model, updates: AppDelegate.updates)
         } label: {
             Image(nsImage: Self.menuIcon)
         }
@@ -29,10 +29,12 @@ struct HippocampusApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static let model = AppModel()
+    @MainActor static let updates = Updates()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
             if Self.model.needsSetup { FirstRunWindow.show() } else { Self.model.start() }
+            Self.updates.start()
         }
     }
 
@@ -73,7 +75,7 @@ enum StatusWindow {
     static func show() {
         if window == nil {
             let view = VStack(alignment: .leading, spacing: 8) {
-                MenuContent(model: AppDelegate.model)
+                MenuContent(model: AppDelegate.model, updates: AppDelegate.updates)
             }
             .padding(20)
             .frame(minWidth: 340, alignment: .leading)
@@ -111,6 +113,7 @@ final class LoginItem: ObservableObject {
 
 struct MenuContent: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var updates: Updates
 
     var body: some View {
         Text(headline)
@@ -127,6 +130,10 @@ struct MenuContent: View {
             if let ago = s.lastCollected {
                 Text("Last collected \(Self.ago(ago))")
             }
+        }
+        if let u = updates.available {
+            Divider()
+            Button("Update Available: \(u.version)…") { updates.download() }
         }
         Divider()
         if model.needsSetup {
