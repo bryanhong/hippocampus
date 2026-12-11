@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 690" role="img" aria-labelledby="t d">
+  <title id="t">hippocampus as a Mac app</title>
+  <desc id="d">Everything runs on one computer, in three tiers. At the top, Claude Code loads the hippocampus plugin: MCP tools to search, read exchanges, keep project plans and manage indexed repos, server instructions saying when to use them, hooks at session start, on each message and at session end. It talks to the server over MCP. In the middle, the hippocampus app in the menu bar starts and watches everything else: the collector, which sends conversations, memory and repo docs to the server as soon as they change; the server, on 127.0.0.1 only, which splits, redacts, stores and searches and embeds in the background; and the app's own embeddings, embeddinggemma on llama.cpp, on the GPU on Apple silicon or the processor on Intel Macs. The server stores text, embeddings and plans in Postgres with pgvector, and whole compressed transcripts in the archive, both in Application Support. At the bottom, your files: ~/.claude, memory folders outside it, and the repo folders you chose, which the app only reads. The app goes online only to fetch the model once and to check for updates.</desc>
+  <style>
+    :root { --bg:#FFFFFF; --ink:#191A35; --ink-2:#55537A; --group:#F6F5FC; --group-line:#C8C4E4;
+      --pod:#ECE9F8; --pod-line:#59469D; --store:#F8E7EE; --store-line:#85264F;
+      --file:#FFF6D9; --file-line:#9A7400; --arrow:#7776A6; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#121126; --ink:#ECEAF8; --ink-2:#AAA5CF; --group:#18172F; --group-line:#443A76;
+      --pod:#25214A; --pod-line:#AD83E5; --store:#2E1A2A; --store-line:#D3729A;
+      --file:#2A2514; --file-line:#FFD34F; --arrow:#8582B2; } }
+    .bg { fill:var(--bg); }
+    text { font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif; fill:var(--ink); }
+    .t { font-size:13px; font-weight:600; } .s { font-size:11px; fill:var(--ink-2); } .l { font-size:11px; fill:var(--ink-2); font-style:italic; }
+    .g { font-size:12px; font-weight:600; fill:var(--ink-2); letter-spacing:.04em; }
+    .m { font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace; }
+    .outer { fill:none; stroke:var(--group-line); stroke-width:1; stroke-dasharray:4 3; }
+    .group { fill:var(--group); stroke:var(--group-line); stroke-width:1; stroke-dasharray:4 3; }
+    .pod { fill:var(--pod); stroke:var(--pod-line); stroke-width:1.4; }
+    .store { fill:var(--store); stroke:var(--store-line); stroke-width:1.4; }
+    .file { fill:var(--file); stroke:var(--file-line); stroke-width:1.4; }
+    .arrow { fill:none; stroke:var(--arrow); stroke-width:1.6; } .head { fill:var(--arrow); }
+  </style>
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+  <rect class="bg" width="680" height="690" rx="8"/>
+  <rect class="outer" x="12" y="12" width="656" height="666" rx="10"/>
+  <text class="g" x="28" y="36">ONE COMPUTER: ONLINE ONLY TO FETCH THE MODEL ONCE AND CHECK FOR UPDATES</text>
+
+  <!-- Claude Code -->
+  <rect class="group" x="28" y="50" width="624" height="128" rx="8"/>
+  <text class="g" x="42" y="72">CLAUDE CODE</text>
+  <rect class="pod" x="160" y="84" width="360" height="80" rx="6"/>
+  <text class="t" x="340" y="103" text-anchor="middle">hippocampus plugin</text>
+  <text class="s" x="340" y="121" text-anchor="middle">MCP tools: search, exchanges, project plans, repos</text>
+  <text class="s" x="340" y="136" text-anchor="middle">server instructions: when to search, when to plan</text>
+  <text class="s" x="340" y="151" text-anchor="middle">hooks: session start, each message, session end</text>
+
+  <!-- The app -->
+  <rect class="group" x="28" y="212" width="624" height="324" rx="8"/>
+  <text class="g" x="42" y="234">HIPPOCAMPUS.APP (MENU BAR)</text>
+  <text class="s" x="42" y="252">starts everything at login, restarts what stops, shows progress; Settings, Forget</text>
+
+  <rect class="pod" x="44" y="268" width="176" height="100" rx="6"/>
+  <text class="t m" x="132" y="292" text-anchor="middle">collector</text>
+  <text class="s" x="132" y="311" text-anchor="middle">conversations, memory,</text>
+  <text class="s" x="132" y="327" text-anchor="middle">repo docs, newest first</text>
+  <text class="s" x="132" y="343" text-anchor="middle">as soon as they change,</text>
+  <text class="s" x="132" y="359" text-anchor="middle">and every 5 minutes</text>
+
+  <rect class="pod" x="252" y="268" width="176" height="100" rx="6"/>
+  <text class="t m" x="340" y="292" text-anchor="middle">server</text>
+  <text class="s" x="340" y="311" text-anchor="middle">127.0.0.1 only</text>
+  <text class="s" x="340" y="327" text-anchor="middle">split, redact, store, search</text>
+  <text class="s" x="340" y="343" text-anchor="middle">token in the keychain</text>
+  <text class="s" x="340" y="359" text-anchor="middle">embeds in the background</text>
+
+  <rect class="pod" x="460" y="268" width="176" height="100" rx="6"/>
+  <text class="t" x="548" y="292" text-anchor="middle">embeddings</text>
+  <text class="s" x="548" y="311" text-anchor="middle">embeddinggemma, pinned</text>
+  <text class="s" x="548" y="327" text-anchor="middle">llama.cpp in the app:</text>
+  <text class="s" x="548" y="343" text-anchor="middle">GPU on Apple silicon,</text>
+  <text class="s" x="548" y="359" text-anchor="middle">processor on Intel</text>
+
+  <rect class="store" x="252" y="414" width="176" height="56" rx="6"/>
+  <text class="t m" x="340" y="437" text-anchor="middle">postgres</text>
+  <text class="s" x="340" y="455" text-anchor="middle">text, embeddings, plans</text>
+  <rect class="store" x="460" y="414" width="176" height="56" rx="6"/>
+  <text class="t" x="548" y="437" text-anchor="middle">archive</text>
+  <text class="s" x="548" y="455" text-anchor="middle">whole transcripts, zstd</text>
+  <text class="s" x="444" y="500" text-anchor="middle">both in ~/Library/Application Support/hippocampus</text>
+
+  <!-- Your files -->
+  <rect class="group" x="28" y="570" width="624" height="96" rx="8"/>
+  <text class="g" x="42" y="592">YOUR FILES</text>
+  <rect class="file" x="44" y="602" width="176" height="52" rx="6"/>
+  <text class="t m" x="132" y="624" text-anchor="middle">~/.claude</text>
+  <text class="s" x="132" y="641" text-anchor="middle">conversations, memory</text>
+  <rect class="file" x="252" y="602" width="176" height="52" rx="6"/>
+  <text class="t" x="340" y="624" text-anchor="middle">memory folders</text>
+  <text class="s" x="340" y="641" text-anchor="middle">outside ~/.claude</text>
+  <rect class="file" x="460" y="602" width="176" height="52" rx="6"/>
+  <text class="t" x="548" y="624" text-anchor="middle">repo folders</text>
+  <text class="s" x="548" y="641" text-anchor="middle">the repos you chose</text>
+
+  <!-- arrows -->
+  <line class="arrow" x1="340" y1="164" x2="340" y2="266" marker-end="url(#a)"/>
+  <text class="l" x="350" y="200">MCP, nudge</text>
+  <line class="arrow" x1="220" y1="318" x2="250" y2="318" marker-end="url(#a)"/>
+  <line class="arrow" x1="430" y1="318" x2="458" y2="318" marker-start="url(#a)" marker-end="url(#a)"/>
+  <line class="arrow" x1="340" y1="368" x2="340" y2="412" marker-end="url(#a)"/>
+  <line class="arrow" x1="390" y1="368" x2="500" y2="412" marker-end="url(#a)"/>
+  <line class="arrow" x1="132" y1="568" x2="132" y2="370" marker-end="url(#a)"/>
+  <text class="l" x="142" y="470">read only,</text>
+  <text class="l" x="142" y="484">watched for changes</text>
+</svg>
