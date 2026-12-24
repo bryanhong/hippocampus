@@ -12,7 +12,6 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/lib/common.sh"
-PLUGIN=hippocampus@hippocampus
 PROJECT="${COMPOSE_PROJECT_NAME:-hippocampus}"
 DATA_VOLUMES=(pgdata archive state)
 skip() { printf '   (none) %s\n' "$*"; }
@@ -58,9 +57,11 @@ fi
 
 step "Claude Code plugin"
 if [[ $claude_ok == y ]]; then
-  if claude plugin list 2>/dev/null | grep -q hippocampus; then
-    claude plugin uninstall "$PLUGIN" >/dev/null && did "uninstalled the plugin"
-  else skip "plugin"; fi
+  copies="$(plugin_copies all)"
+  for p in $copies; do
+    claude plugin uninstall "$p" >/dev/null && did "uninstalled the plugin ($p)"
+  done
+  [[ -n "$copies" ]] || skip "plugin"
   if claude plugin marketplace list 2>/dev/null | grep -q hippocampus; then
     claude plugin marketplace remove hippocampus >/dev/null && did "removed the marketplace entry"
   else skip "marketplace entry"; fi
@@ -106,7 +107,7 @@ fi
 step "Checking nothing is left"
 left=0
 if [[ $claude_ok == y ]]; then
-  claude plugin list 2>/dev/null | grep -q hippocampus && { printf '   still installed: the plugin\n'; left=1; }
+  [[ -n "$(plugin_copies all)" ]] && { printf '   still installed: the plugin\n'; left=1; }
   claude plugin marketplace list 2>/dev/null | grep -q hippocampus && { printf '   still there: the marketplace entry\n'; left=1; }
 fi
 if [[ $docker_ok == y ]]; then

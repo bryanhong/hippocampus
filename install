@@ -407,12 +407,25 @@ did "collector started"
 
 # ---------------------------------------------------------------- plugin
 step "Claude Code plugin"
-if claude plugin marketplace list 2>/dev/null | grep -q hippocampus; then
+# A copy from another marketplace, such as Anthropic's plugin directory, is
+# set up instead of this folder's: with two, Claude Code runs only one
+# copy's hooks, maybe the one without a token.
+other="$(plugin_copies | grep -vx "$PLUGIN" | head -1 || true)"
+if [[ -n "$other" ]]; then
+  ok "using the plugin already installed ($other)"
+  if plugin_copies | grep -qx "$PLUGIN"; then
+    claude plugin uninstall "$PLUGIN" >/dev/null && did "removed this folder's copy of the plugin"
+  fi
+  if claude plugin marketplace list --json 2>/dev/null | grep -q '"name": *"hippocampus"'; then
+    claude plugin marketplace remove hippocampus >/dev/null && did "removed this folder's marketplace entry"
+  fi
+elif claude plugin marketplace list 2>/dev/null | grep -q hippocampus; then
   claude plugin marketplace update hippocampus >/dev/null && ok "marketplace hippocampus (this folder), refreshed"
 else
   claude plugin marketplace add "$DIR" >/dev/null && did "added marketplace hippocampus (this folder)"
 fi
-if claude plugin list 2>/dev/null | grep -q hippocampus; then
+if [[ -n "$other" ]]; then :
+elif plugin_copies | grep -qx "$PLUGIN"; then
   claude plugin update "$PLUGIN" >/dev/null 2>&1 || true
   ok "plugin installed, updated to this version"
 else
@@ -420,7 +433,7 @@ else
 fi
 # The token goes in on stdin, never on a command line.
 printf '{"url":"http://localhost:%s","token":"%s"}' "$PORT" "$TOKEN" \
-  | claude plugin configure "$PLUGIN" --values-stdin >/dev/null
+  | claude plugin configure "${other:-$PLUGIN}" --values-stdin >/dev/null
 did "set the plugin's server address and token"
 if [[ "$ALLOW" == y ]]; then
   if r="$(claude_allow add)"; then

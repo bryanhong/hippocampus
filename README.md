@@ -61,6 +61,10 @@ or an Intel Mac on macOS 13.3 or later.
 3. **Set Up** fetches the search model (about 600 MB, or Ollama's copy if
    the Mac has one), starts everything, and sets up the Claude Code plugin.
 
+If the plugin is already installed from another marketplace, setup connects
+that copy instead of adding its own. If you add one later, choose **Set Up
+Claude Code Again** in Settings to switch to it.
+
 Start a new Claude Code session (or run `/reload-plugins` in an open one)
 and the tools are there. hippocampus lives in the menu bar: what's
 stored, how much is left to embed and how long that will take, Settings,
@@ -378,7 +382,9 @@ Application Support.
    stored data; back it up first if you might want it).
 3. In Terminal: `claude plugin uninstall hippocampus@hippocampus`,
    `claude plugin marketplace remove hippocampus`, and
-   `rm ~/.config/hippocampus/config`.
+   `rm ~/.config/hippocampus/config`. If you installed the plugin from
+   another marketplace, `claude plugin list` shows its name to use in the
+   first command, and the second isn't needed.
 4. The token: in Keychain Access, delete the `hippocampus` item, or
    `security delete-generic-password -s hippocampus -a hippocampus`.
 5. The permission rules, if you allowed them: the entries starting
@@ -457,6 +463,8 @@ ranks well on either comes back. One result per item, at most 25.
 
 
 ## Privacy and security
+
+What's read, kept and sent, in short: [PRIVACY.md](PRIVACY.md).
 
 * The server listens only on `127.0.0.1`: nothing else on the network can
   reach it. In the Mac app, Postgres has no network port at all, only a

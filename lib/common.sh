@@ -50,6 +50,16 @@ compose() {
 # plan_delete) remove things, so Claude Code keeps asking for those.
 ALLOWED_TOOLS="search exchanges list_repos index_repo plan_list plan_read plan_write plan_edit plan_use"
 TOOL_PREFIX=mcp__plugin_hippocampus_hippocampus__
+# The hippocampus plugins installed for this user, as name@marketplace, one
+# per line: the enabled ones, or with "all" the disabled ones too. Copies
+# that belong to one project don't count.
+plugin_copies() {   # plugin_copies [all]
+  claude plugin list --json 2>/dev/null | python3 -c 'import json, sys
+try: plugins = json.load(sys.stdin)
+except ValueError: plugins = []
+for p in plugins:
+    if p.get("id", "").startswith("hippocampus@") and p.get("scope") == "user" and (p.get("enabled") or sys.argv[1:] == ["all"]): print(p["id"])' "$@"
+}
 claude_allow() {   # claude_allow add|remove|check: our rules in Claude Code's user settings
   # add and remove print what they changed (nothing if nothing needed to);
   # check prints all, some or none. A settings file that isn't valid JSON

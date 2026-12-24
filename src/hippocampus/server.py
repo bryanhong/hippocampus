@@ -28,6 +28,14 @@ MAX_ARCHIVE = 512 * 1024 * 1024
 # Small batches, so a search's own query embedding never waits long behind them.
 EMBED_BATCH = 8
 RESULT_CHARS = 1500
+# What each tool does to stored data, for clients that ask before some
+# calls. Nothing reaches outside this computer (openWorldHint). An edit
+# replaces a plan's text, so it counts as destructive though earlier
+# versions are kept.
+READS = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
+ADDS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+CHANGES = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}
+DELETES = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
 
 # Claude Code puts these in every session where the server is connected:
 # they're what tells Claude when to search without being asked.
@@ -440,7 +448,7 @@ def build_server(cfg: Config) -> FastMCP:
             return JSONResponse({"repo": None, "indexed": False})
         return JSONResponse({"repo": path, "indexed": path in await db.repos()})
 
-    @mcp.tool
+    @mcp.tool(title="List indexed repos", annotations=READS)
     async def list_repos() -> dict:
         """List the repos whose docs are indexed, and the git repos that could be.
 
@@ -449,7 +457,7 @@ def build_server(cfg: Config) -> FastMCP:
         """
         return {"indexed": await repo_list(), "roots": list(R.roots().values()), "found": R.found()}
 
-    @mcp.tool
+    @mcp.tool(title="Index a repo's docs", annotations=ADDS)
     async def index_repo(repo: str) -> dict:
         """Start indexing a repo's docs (Markdown and docs/*.html at its last commit).
 
@@ -463,7 +471,7 @@ def build_server(cfg: Config) -> FastMCP:
         """
         return await repo_add(repo)
 
-    @mcp.tool
+    @mcp.tool(title="Stop indexing a repo", annotations=DELETES)
     async def unindex_repo(repo: str) -> dict:
         """Stop indexing a repo and delete its stored sections. Ask the user first.
 
@@ -514,7 +522,7 @@ def build_server(cfg: Config) -> FastMCP:
         return JSONResponse(await run_search(q["q"], q.get("source"), q.get("started_in"),
                                              q.get("since"), q.get("until"), limit))
 
-    @mcp.tool
+    @mcp.tool(title="Search past work", annotations=READS)
     async def search(
         query: str,
         source: str | None = None,
@@ -542,7 +550,7 @@ def build_server(cfg: Config) -> FastMCP:
         """
         return await run_search(query, source, started_in, since, until, limit)
 
-    @mcp.tool
+    @mcp.tool(title="Read a past conversation", annotations=READS)
     async def exchanges(session_id: str, ref: str | None = None, before: int = 3, after: int = 3) -> list[dict]:
         """Read a past conversation around one exchange.
 
@@ -631,7 +639,7 @@ def build_server(cfg: Config) -> FastMCP:
                 del turns[old]
         return JSONResponse({"text": P.turn(attached, n, when)})
 
-    @mcp.tool
+    @mcp.tool(title="List project plans", annotations=READS)
     async def plan_list() -> list[dict]:
         """List the user's project plans: active ones, then recently finished.
 
@@ -641,7 +649,7 @@ def build_server(cfg: Config) -> FastMCP:
         await ready()
         return [summary(p) for p in await db.plans()]
 
-    @mcp.tool
+    @mcp.tool(title="Read a project plan", annotations=READS)
     async def plan_read(name: str, open_first: bool = False) -> str:
         """Return a project plan in full, with a status report for every step.
 
@@ -661,7 +669,7 @@ def build_server(cfg: Config) -> FastMCP:
             return f"There's no plan called {name}. plan_list shows the plans there are."
         return P.render(p, when, open_first)
 
-    @mcp.tool
+    @mcp.tool(title="Save a project plan", annotations=CHANGES)
     async def plan_write(name: str, body: str, title: str | None = None,
                          folders: list[str] | None = None, session_id: str | None = None) -> dict:
         """Create a project's plan, or replace it. Send the whole plan.
@@ -730,7 +738,7 @@ def build_server(cfg: Config) -> FastMCP:
                            "or call plan_use, so the plan comes back after a summary")
         return out
 
-    @mcp.tool
+    @mcp.tool(title="Edit a project plan", annotations=CHANGES)
     async def plan_edit(name: str, edits: list[dict], session_id: str | None = None) -> dict:
         """Change part of a saved plan without resending it: each edit swaps
         one exact piece of the plan's text for new text.
@@ -779,7 +787,7 @@ def build_server(cfg: Config) -> FastMCP:
                               "shows only its status report. Consider moving finished detail out.")
         return out
 
-    @mcp.tool
+    @mcp.tool(title="Attach this session to a plan", annotations=ADDS)
     async def plan_use(name: str, session_id: str) -> dict:
         """Attach this session to a plan, so it's shown again after the
         conversation is summarized or resumed.
@@ -799,7 +807,7 @@ def build_server(cfg: Config) -> FastMCP:
         await db.attach_plan(session_id, p["id"])
         return {"ok": True, "result": f"this session is attached to {name}; read it with plan_read"}
 
-    @mcp.tool
+    @mcp.tool(title="Finish a project plan", annotations=CHANGES)
     async def plan_close(name: str, note: str) -> dict:
         """Mark a plan finished, with a note on how it ended. It stays
         searchable and readable, and stops being shown at session start.
@@ -821,7 +829,7 @@ def build_server(cfg: Config) -> FastMCP:
         await index_plan(p)
         return {"ok": True, "result": f"{name} is finished", **summary(p)}
 
-    @mcp.tool
+    @mcp.tool(title="Delete a project plan", annotations=DELETES)
     async def plan_delete(name: str) -> dict:
         """Delete a plan permanently: every plan with this name, active or
         finished, its earlier versions and its search entries.
