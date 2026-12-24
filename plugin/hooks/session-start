@@ -3,7 +3,8 @@
 # summarized. It:
 #   * says how to get the hippocampus app when it was never set up (the
 #     plugin alone can't store or search anything), and how to connect
-#     this copy of the plugin when it was added after the app;
+#     this copy of the plugin when it was added after the app or the
+#     Docker install;
 #   * says so when the hippocampus server isn't answering, so search
 #     failing isn't a mystery;
 #   * prints the session's project plan, if it's attached to one, so the
@@ -16,11 +17,11 @@
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/hippocampus/config"
 input=$(cat)
 # Says something to the user as well as to Claude, once per new session,
-# not on resume or after a summary. Plain text only: no quotes or
-# backslashes. It runs before anything is installed, so it doesn't use
-# python3, which on a new Mac opens an install dialog.
+# not on resume or after a summary (it fails then). Plain text only: no
+# quotes or backslashes. It runs before anything is installed, so it
+# doesn't use python3, which on a new Mac opens an install dialog.
 tell() {
-  case "$input" in *'"source":"startup"'*|*'"source": "startup"'*) ;; *) return ;; esac
+  case "$input" in *'"source":"startup"'*|*'"source": "startup"'*) ;; *) return 1 ;; esac
   printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$1" "$1"
 }
 if [ ! -f "$conf" ]; then
@@ -55,6 +56,11 @@ token="${CLAUDE_PLUGIN_OPTION_TOKEN:-}"
 if [ -z "$token" ] && [ "$(sed -n 's/^APP=//p' "$conf")" = 1 ]; then
   tell "This copy of the hippocampus plugin isn't connected to the hippocampus app yet. In the app, open Settings and choose Set Up Claude Code Again, then start a new session."
   exit 0
+fi
+# A Docker install's token is in its settings file, so plans still work
+# here, but without its own token the plugin's tools can't connect.
+if [ -z "${CLAUDE_PLUGIN_OPTION_TOKEN:-}" ] && [ -n "$token" ]; then
+  tell "This copy of the hippocampus plugin isn't connected to hippocampus yet. Run ./install again in the hippocampus folder and keep the settings, then start a new session." && exit 0
 fi
 if [ -n "$sid" ] && [ -n "$token" ]; then
   printf 'Authorization: Bearer %s\n' "$token" \
