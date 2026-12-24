@@ -2,21 +2,35 @@
   "name": "hippocampus",
   "version": "0.6.0",
   "description": "Search your past Claude Code conversations, memory and repo docs, and keep project plans, on your own computer",
+  "author": {
+    "name": "Bryan Hong",
+    "url": "https://github.com/bryanhong"
+  },
+  "homepage": "https://github.com/bryanhong/hippocampus",
+  "repository": "https://github.com/bryanhong/hippocampus",
+  "privacyPolicyUrl": "https://github.com/bryanhong/hippocampus/blob/main/PRIVACY.md",
+  "keywords": [
+    "memory",
+    "search",
+    "history",
+    "plans",
+    "local"
+  ],
   "license": "Apache-2.0",
   "userConfig": {
     "url": {
       "type": "string",
       "title": "Server address",
-      "description": "Where the hippocampus server listens; ./install sets this",
+      "description": "Leave this as it is: hippocampus's own setup (the Mac app, or ./install with Docker) fills it in",
       "default": "http://localhost:8765",
-      "required": true
+      "required": false
     },
     "token": {
       "type": "string",
       "title": "Token",
-      "description": "The server's token, from hippocampus's settings; ./install sets this",
+      "description": "Leave this empty: hippocampus's own setup (the Mac app, or ./install with Docker) fills it in",
       "sensitive": true,
-      "required": true
+      "required": false
     }
   }
 }

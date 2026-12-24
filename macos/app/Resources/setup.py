@@ -14,7 +14,12 @@ stays put across app updates (market), adds that folder as the
 "hippocampus" plugin marketplace, installs or updates the plugin, gives
 it the server's address and token, writes the settings file the plugin's
 hooks read (with APP=1, so they know the app runs the server), and adds
-or removes the permission rules for the everyday tools.
+or removes the permission rules for the everyday tools. When the plugin
+is already installed from another marketplace, such as Anthropic's plugin
+directory, that copy is set up instead and the app's own is removed: with
+two, Claude Code runs only one copy's hooks, maybe the one without a token.
+A copy synced from claude.ai (hippocampus@synced) is left alone, since
+Claude Code loads an installed copy instead of it.
 
 Claude Code's folder is CLAUDE_CONFIG_DIR, or ~/.claude; the settings
 file is under XDG_CONFIG_HOME, or ~/.config. The app passes its own
@@ -118,33 +123,59 @@ def allow(add: bool) -> str | None:
     return f"{'allowed' if add else 'removed'} {n} tool permission(s) in {SETTINGS}"
 
 
+def plugin_copies(claude: str) -> list[str]:
+    """The hippocampus plugins installed for this user, as name@marketplace.
+    Copies that are disabled or belong to one project don't count."""
+    return [p["id"] for p in json.loads(run(claude, "plugin", "list", "--json") or "[]")
+            if p.get("id", "").startswith("hippocampus@") and p.get("scope") == "user" and p.get("enabled")]
+
+
+def use_other_copy(claude: str, other: str) -> list[str]:
+    """Leaves `other` as the only copy: removes the app's, if it's there."""
+    steps = [f"using the plugin already installed ({other})"]
+    if PLUGIN in plugin_copies(claude):
+        run(claude, "plugin", "uninstall", PLUGIN)
+        steps.append("removed the app's own copy of the plugin")
+    if any(m.get("name") == "hippocampus" for m in json.loads(run(claude, "plugin", "marketplace", "list", "--json") or "[]")):
+        run(claude, "plugin", "marketplace", "remove", "hippocampus")
+        steps.append("removed the app's own plugin marketplace")
+    return steps
+
+
+def install_own_copy(claude: str, market: Path) -> list[str]:
+    # A "hippocampus" marketplace from elsewhere (a Docker install's repo
+    # folder) is switched to the app's copy; the plugin follows it.
+    steps = []
+    markets = {m.get("name"): m for m in json.loads(run(claude, "plugin", "marketplace", "list", "--json") or "[]")}
+    ours = markets.get("hippocampus")
+    if ours and os.path.realpath(ours.get("path") or "") == os.path.realpath(market):
+        run(claude, "plugin", "marketplace", "update", "hippocampus")
+        steps.append("refreshed the hippocampus plugin marketplace")
+    else:
+        if ours:
+            run(claude, "plugin", "marketplace", "remove", "hippocampus")
+            steps.append(f"removed the hippocampus plugin marketplace that pointed at {ours.get('path') or ours.get('source')}")
+        run(claude, "plugin", "marketplace", "add", str(market))
+        steps.append(f"added the hippocampus plugin marketplace ({market})")
+    if PLUGIN in plugin_copies(claude):
+        run(claude, "plugin", "update", PLUGIN)
+        steps.append("updated the plugin")
+    else:
+        run(claude, "plugin", "install", PLUGIN, "--scope", "user")
+        steps.append("installed the plugin")
+    return steps
+
+
 def install(o: dict) -> dict:
     steps = []
     try:
         claude, market = o["claude"], Path(o["market"])
         shutil.rmtree(market, ignore_errors=True)
         shutil.copytree(o["source"], market)
-        # A "hippocampus" marketplace from elsewhere (a Docker install's repo
-        # folder) is switched to the app's copy; the plugin follows it.
-        markets = {m.get("name"): m for m in json.loads(run(claude, "plugin", "marketplace", "list", "--json") or "[]")}
-        ours = markets.get("hippocampus")
-        if ours and os.path.realpath(ours.get("path") or "") == os.path.realpath(market):
-            run(claude, "plugin", "marketplace", "update", "hippocampus")
-            steps.append("refreshed the hippocampus plugin marketplace")
-        else:
-            if ours:
-                run(claude, "plugin", "marketplace", "remove", "hippocampus")
-                steps.append(f"removed the hippocampus plugin marketplace that pointed at {ours.get('path') or ours.get('source')}")
-            run(claude, "plugin", "marketplace", "add", str(market))
-            steps.append(f"added the hippocampus plugin marketplace ({market})")
-        if "hippocampus" in run(claude, "plugin", "list"):
-            run(claude, "plugin", "update", PLUGIN)
-            steps.append("updated the plugin")
-        else:
-            run(claude, "plugin", "install", PLUGIN, "--scope", "user")
-            steps.append("installed the plugin")
+        other = next((c for c in plugin_copies(claude) if c != PLUGIN), None)
+        steps += use_other_copy(claude, other) if other else install_own_copy(claude, market)
         # The token goes in on stdin, never on a command line.
-        run(claude, "plugin", "configure", PLUGIN, "--values-stdin",
+        run(claude, "plugin", "configure", other or PLUGIN, "--values-stdin",
             stdin=json.dumps({"url": o["url"], "token": o["token"]}))
         steps.append("gave the plugin the server's address and token")
         CONF.mkdir(parents=True, exist_ok=True)
